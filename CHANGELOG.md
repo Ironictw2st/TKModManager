@@ -4,6 +4,8 @@ The section for a tagged version becomes that release's notes, shown in the app'
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-11-29
+
 ### Fixed
 - **Half-downloaded Workshop mods are caught and repaired.** Steam can leave a pack partly
   written (say 1.5 GB of 4.0 GB) while its records still name the old version, and the game
