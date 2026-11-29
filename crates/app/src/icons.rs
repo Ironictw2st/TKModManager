@@ -28,7 +28,7 @@ pub fn blue() -> CppBox<QColor> {
 
 pub fn status_color(kind: StatusKind) -> CppBox<QColor> {
     match kind {
-        StatusKind::Pending => red(),
+        StatusKind::Broken | StatusKind::Pending => red(),
         StatusKind::Old => amber(),
         StatusKind::Ok => green(),
         StatusKind::Unknown | StatusKind::Local => grey(),

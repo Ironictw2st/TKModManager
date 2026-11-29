@@ -71,8 +71,14 @@ pub struct App {
     /// When the task line's result message should disappear.
     pub task_expires: Cell<Option<Instant>>,
     pub steam_results: RefCell<Vec<(u64, bool, String)>>,
+    /// The items "Repair download" is working on (titles for the progress line).
+    pub repair_items: RefCell<Vec<tkmm_core::repair::RepairItem>>,
     /// A launch is waiting for the pre-launch Workshop update to finish.
     pub launch_after_steam: Cell<bool>,
+    /// A launch waits for "Repair download" to finish (then for the rescan that sees the
+    /// repaired files: `launch_after_scan`).
+    pub launch_after_repair: Cell<bool>,
+    pub launch_after_scan: Cell<bool>,
 
     /// No profile was ever saved on this PC: run the first-time setup.
     pub first_start: Cell<bool>,
@@ -278,7 +284,10 @@ impl App {
                 steam_busy: Cell::new(false),
                 task_expires: Cell::new(None),
                 steam_results: RefCell::new(Vec::new()),
+                repair_items: RefCell::new(Vec::new()),
                 launch_after_steam: Cell::new(false),
+                launch_after_repair: Cell::new(false),
+                launch_after_scan: Cell::new(false),
                 first_start: Cell::new(false),
                 tour: RefCell::new(None),
                 window,
@@ -635,6 +644,11 @@ impl App {
             }
             self.switch_profile(&name);
         }
+        // A cut-off pack crashes the game while it loads: repair it first (or, for a download
+        // that only looks unfinished, let the player decide).
+        if !self.launch_after_steam.get() && !self.downloads_ok_for_launch(true) {
+            return;
+        }
         // Steam brings Workshop items up to date when it starts a game itself, and so does CA's
         // launcher; starting the exe directly skips that, so an update Steam has not fetched yet
         // would load the old version. Ask Steam first and launch once it is done. Pressing Play
@@ -703,6 +717,12 @@ impl App {
 
     /// Write the list and start the game with the active profile.
     pub unsafe fn launch_now(self: &Rc<Self>) {
+        // Never with a cut-off pack, however the launch got here (Play twice, tray, command line).
+        if !self.downloads_ok_for_launch(false) {
+            self.launch_after_steam.set(false);
+            self.set_launch_message("idle", "");
+            return;
+        }
         let (profile, save) = {
             let st = self.st.borrow();
             (st.active(), Some(st.load_save.clone()).filter(|s| !s.is_empty()))
@@ -1058,6 +1078,9 @@ impl App {
                 };
                 self.mark(DIRTY_ALL);
                 self.refresh_se_scan();
+                if self.launch_after_scan.replace(false) {
+                    self.launch(None);
+                }
                 self.refresh_coop();
                 if !first && unseen {
                     self.fetch_workshop();
@@ -1171,6 +1194,8 @@ impl App {
             UiEvent::NexusUser(r) => self.settings.on_nexus_user(self, r),
             UiEvent::SteamDl(e) => self.on_steam_event(e),
             UiEvent::SteamDlDone(r) => self.on_steam_done(r),
+            UiEvent::Repair(e) => self.on_repair_event(e),
+            UiEvent::RepairDone { outcome, reset } => self.on_repair_done(outcome, reset),
             UiEvent::LaunchChecked { items, stale } => {
                 self.st.borrow_mut().workshop.extend(items);
                 self.mark(DIRTY_LIST | DIRTY_DETAILS);

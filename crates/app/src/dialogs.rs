@@ -55,6 +55,28 @@ unsafe fn exec_in_front(parent: &QBox<QMainWindow>, mb: &QBox<QMessageBox>) -> i
     mb.exec()
 }
 
+/// A question with its own buttons (first = default). Returns the clicked index; Esc and
+/// closing return `escape`.
+pub unsafe fn ask_buttons(parent: &QBox<QMainWindow>, title: &str, text: &str, labels: &[String], escape: usize) -> usize {
+    use qt_widgets::q_message_box::{ButtonRole, Icon};
+    let mb = QMessageBox::from_q_widget(parent);
+    mb.set_icon(Icon::Warning);
+    mb.set_window_title(&qs(title));
+    mb.set_text(&qs(text));
+    let buttons: Vec<_> = labels.iter().map(|l| mb.add_button_q_string_button_role(&qs(l), ButtonRole::ActionRole)).collect();
+    if let Some(first) = buttons.first() {
+        mb.set_default_button_q_push_button(first);
+    }
+    if let Some(esc) = buttons.get(escape) {
+        mb.set_escape_button_q_abstract_button(esc);
+    }
+    exec_in_front(parent, &mb);
+    let clicked = mb.clicked_button();
+    let picked = buttons.iter().position(|b| !clicked.is_null() && b.as_raw_ptr() as usize == clicked.as_raw_ptr() as usize).unwrap_or(escape);
+    mb.delete_later();
+    picked
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum UpdateChoice {
     Install,

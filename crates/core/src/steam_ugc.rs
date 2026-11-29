@@ -7,6 +7,10 @@
 //! `steam_api64.dll` (shipped next to the exe) at run time, does the downloads, prints one JSON
 //! line per event on stdout and exits. Loading the DLL dynamically keeps it out of the
 //! manager's import table, so a missing DLL only disables this feature.
+//!
+//! The helper has three modes (see [`Mode`]): download (the default), resubscribe (unsubscribe
+//! and subscribe again, then download: the second step of "Repair download") and inspect
+//! (read-only: report what Steam says about each item).
 
 use crate::t;
 use core::ffi::c_void;
@@ -23,11 +27,90 @@ const STATE_NEEDS_UPDATE: u32 = 8;
 const STATE_DOWNLOADING: u32 = 16;
 const STATE_DOWNLOAD_PENDING: u32 = 32;
 
+/// What the helper does with the items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// `DownloadItem` at high priority and follow it.
+    Download,
+    /// Unsubscribe, subscribe again, then download.
+    Resubscribe,
+    /// Read-only: one `State` per item.
+    Inspect,
+}
+
+impl Mode {
+    pub fn arg(self) -> &'static str {
+        match self {
+            Mode::Download => "download",
+            Mode::Resubscribe => "resubscribe",
+            Mode::Inspect => "inspect",
+        }
+    }
+    pub fn parse(arg: Option<&str>) -> Mode {
+        match arg {
+            Some("resubscribe") => Mode::Resubscribe,
+            Some("inspect") => Mode::Inspect,
+            _ => Mode::Download,
+        }
+    }
+}
+
+/// What Steam reports about one item (`Mode::Inspect`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemState {
+    /// `EItemState` bits.
+    pub state: u32,
+    /// `GetItemInstallInfo`: size on disk and the installed version's time stamp.
+    pub size_on_disk: Option<u64>,
+    pub install_time: Option<u64>,
+    /// `GetItemDownloadInfo` while something is queued or downloading.
+    pub done: u64,
+    pub total: u64,
+}
+
+impl ItemState {
+    pub fn subscribed(&self) -> bool {
+        self.state & STATE_SUBSCRIBED != 0
+    }
+    pub fn busy(&self) -> bool {
+        self.state & (STATE_DOWNLOADING | STATE_DOWNLOAD_PENDING) != 0
+    }
+    pub fn needs_update(&self) -> bool {
+        self.state & STATE_NEEDS_UPDATE != 0
+    }
+    /// Plain English for the mod report ("subscribed, installed, NEEDS UPDATE, ...").
+    pub fn describe(&self) -> String {
+        let mut bits: Vec<String> = Vec::new();
+        bits.push(if self.subscribed() { "subscribed".into() } else { "NOT subscribed".into() });
+        bits.push(if self.state & STATE_INSTALLED != 0 { "installed".into() } else { "not installed".into() });
+        if self.needs_update() {
+            bits.push("NEEDS UPDATE".into());
+        }
+        if self.state & STATE_DOWNLOADING != 0 {
+            bits.push("downloading".into());
+        } else if self.state & STATE_DOWNLOAD_PENDING != 0 {
+            bits.push("download queued".into());
+        }
+        if self.total > 0 {
+            bits.push(format!("{} of {} downloaded", crate::fmt::format_bytes(self.done), crate::fmt::format_bytes(self.total)));
+        }
+        if let Some(sz) = self.size_on_disk {
+            bits.push(format!("{} on disk by Steam's count", crate::fmt::format_bytes(sz)));
+        }
+        bits.join(", ")
+    }
+}
+
 /// One line of the helper's output.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "event", rename_all = "camelCase")]
 pub enum Event {
     Progress { id: u64, done: u64, total: u64 },
+    /// `Mode::Inspect`: what Steam says about the item.
+    State { id: u64, info: ItemState },
+    /// A step of `Mode::Resubscribe` (shown as the task line).
+    Step { id: u64, message: String },
     Finished { id: u64, ok: bool, message: String },
     /// Steam could not be used at all (not running, DLL missing, ...).
     Fatal { message: String },
@@ -61,6 +144,8 @@ type GetUgc = unsafe extern "C" fn() -> *mut c_void;
 type DownloadItem = unsafe extern "C" fn(ugc: *mut c_void, id: u64, high_priority: bool) -> bool;
 type GetItemState = unsafe extern "C" fn(ugc: *mut c_void, id: u64) -> u32;
 type GetItemDownloadInfo = unsafe extern "C" fn(ugc: *mut c_void, id: u64, done: *mut u64, total: *mut u64) -> bool;
+type GetItemInstallInfo = unsafe extern "C" fn(ugc: *mut c_void, id: u64, size: *mut u64, folder: *mut u8, folder_len: u32, stamp: *mut u32) -> bool;
+type SubscribeCall = unsafe extern "C" fn(ugc: *mut c_void, id: u64) -> u64;
 
 /// An initialised Steam API session (shut down on drop).
 pub struct Steam {
@@ -70,6 +155,9 @@ pub struct Steam {
     download_item: DownloadItem,
     item_state: GetItemState,
     download_info: GetItemDownloadInfo,
+    install_info: GetItemInstallInfo,
+    subscribe: SubscribeCall,
+    unsubscribe: SubscribeCall,
 }
 
 unsafe fn sym<T>(lib: Hmodule, name: &str) -> Result<T, String> {
@@ -98,6 +186,9 @@ impl Steam {
             let download_item: DownloadItem = sym(lib, "SteamAPI_ISteamUGC_DownloadItem")?;
             let item_state: GetItemState = sym(lib, "SteamAPI_ISteamUGC_GetItemState")?;
             let download_info: GetItemDownloadInfo = sym(lib, "SteamAPI_ISteamUGC_GetItemDownloadInfo")?;
+            let install_info: GetItemInstallInfo = sym(lib, "SteamAPI_ISteamUGC_GetItemInstallInfo")?;
+            let subscribe: SubscribeCall = sym(lib, "SteamAPI_ISteamUGC_SubscribeItem")?;
+            let unsubscribe: SubscribeCall = sym(lib, "SteamAPI_ISteamUGC_UnsubscribeItem")?;
             let mut err = [0u8; 1024];
             let code = init(err.as_mut_ptr());
             if code != 0 {
@@ -117,7 +208,7 @@ impl Steam {
             }
             // Only a fully initialised session exists as a `Steam`, so `Drop` (SteamAPI_Shutdown)
             // runs exactly once, at the end of the session.
-            Ok(Steam { ugc, shutdown, run_callbacks, download_item, item_state, download_info })
+            Ok(Steam { ugc, shutdown, run_callbacks, download_item, item_state, download_info, install_info, subscribe, unsubscribe })
         }
     }
 
@@ -128,6 +219,52 @@ impl Steam {
     fn progress(&self, id: u64) -> Option<(u64, u64)> {
         let (mut done, mut total) = (0u64, 0u64);
         unsafe { (self.download_info)(self.ugc, id, &mut done, &mut total) }.then_some((done, total))
+    }
+
+    /// Read-only snapshot of what Steam knows about `id`.
+    pub fn inspect(&self, id: u64) -> ItemState {
+        unsafe { (self.run_callbacks)() };
+        let (mut size, mut stamp) = (0u64, 0u32);
+        let mut folder = [0u8; 1024];
+        let installed = unsafe { (self.install_info)(self.ugc, id, &mut size, folder.as_mut_ptr(), folder.len() as u32, &mut stamp) };
+        let (done, total) = self.progress(id).unwrap_or((0, 0));
+        ItemState {
+            state: self.state(id),
+            size_on_disk: installed.then_some(size),
+            install_time: (installed && stamp > 0).then_some(u64::from(stamp)),
+            done,
+            total,
+        }
+    }
+
+    /// Wait (pumping callbacks) until `pred` holds for the item state, at most `max`.
+    fn wait_state(&self, id: u64, max: Duration, pred: impl Fn(u32) -> bool) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < max {
+            unsafe { (self.run_callbacks)() };
+            if pred(self.state(id)) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        false
+    }
+
+    /// Unsubscribe and subscribe again: Steam then treats the item as a new download instead
+    /// of patching the broken copy. Emits a `Step` per stage and a `Finished` only on failure;
+    /// returns whether the item is subscribed again.
+    pub fn resubscribe(&self, id: u64, emit: &mut dyn FnMut(Event)) -> bool {
+        emit(Event::Step { id, message: t!("steam-step-unsubscribe") });
+        unsafe { (self.unsubscribe)(self.ugc, id) };
+        // Steam may be slow to drop the flag; carry on after a while either way.
+        let _ = self.wait_state(id, Duration::from_secs(30), |s| s & STATE_SUBSCRIBED == 0);
+        emit(Event::Step { id, message: t!("steam-step-subscribe") });
+        unsafe { (self.subscribe)(self.ugc, id) };
+        if !self.wait_state(id, Duration::from_secs(60), |s| s & STATE_SUBSCRIBED != 0) {
+            emit(Event::Finished { id, ok: false, message: t!("steam-resubscribe-failed") });
+            return false;
+        }
+        true
     }
 
     /// Queue high-priority downloads and follow them until each one settles or `timeout`
@@ -201,6 +338,14 @@ pub fn settled(state: u32, seen_busy: bool, elapsed: Duration) -> Option<(bool, 
 
 /// Body of the helper process: `ids` from the command line, events on stdout.
 pub fn run_helper(ids: &[u64]) -> i32 {
+    run_helper_mode(ids, Mode::Download, DEFAULT_TIMEOUT)
+}
+
+/// How long a download may take before the helper gives up on it.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// [`run_helper`] for any mode.
+pub fn run_helper_mode(ids: &[u64], mode: Mode, timeout: Duration) -> i32 {
     let mut out = |e: Event| {
         use std::io::Write;
         let mut so = std::io::stdout().lock();
@@ -213,7 +358,18 @@ pub fn run_helper(ids: &[u64]) -> i32 {
     };
     match Steam::init(&dll) {
         Ok(steam) => {
-            steam.force_download(ids, Duration::from_secs(15 * 60), &mut out);
+            match mode {
+                Mode::Download => steam.force_download(ids, timeout, &mut out),
+                Mode::Inspect => {
+                    for &id in ids {
+                        out(Event::State { id, info: steam.inspect(id) });
+                    }
+                }
+                Mode::Resubscribe => {
+                    let again: Vec<u64> = ids.iter().copied().filter(|&id| steam.resubscribe(id, &mut out)).collect();
+                    steam.force_download(&again, timeout, &mut out);
+                }
+            }
             0
         }
         Err(message) => {
@@ -259,6 +415,22 @@ pub fn parse_ids(arg: &str) -> Vec<u64> {
 
 /// Run the helper for `ids` and forward its events. Blocking; for a worker thread.
 pub fn spawn_helper(ids: &[u64], on_event: &mut dyn FnMut(Event)) -> Result<(), String> {
+    spawn_helper_mode(ids, Mode::Download, DEFAULT_TIMEOUT, on_event)
+}
+
+/// What Steam says about each of `ids` (read-only). Blocking.
+pub fn inspect_items(ids: &[u64]) -> Result<std::collections::HashMap<u64, ItemState>, String> {
+    let mut out = std::collections::HashMap::new();
+    spawn_helper_mode(ids, Mode::Inspect, DEFAULT_TIMEOUT, &mut |e| {
+        if let Event::State { id, info } = e {
+            out.insert(id, info);
+        }
+    })?;
+    Ok(out)
+}
+
+/// [`spawn_helper`] for any mode. Blocking.
+pub fn spawn_helper_mode(ids: &[u64], mode: Mode, timeout: Duration, on_event: &mut dyn FnMut(Event)) -> Result<(), String> {
     use std::io::BufRead;
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -268,7 +440,7 @@ pub fn spawn_helper(ids: &[u64], on_event: &mut dyn FnMut(Event)) -> Result<(), 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let list = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
     let mut child = std::process::Command::new(exe)
-        .args([HELPER_FLAG, &list])
+        .args([HELPER_FLAG, &list, mode.arg(), &timeout.as_secs().to_string()])
         .env("SteamAppId", crate::paths::STEAM_APP_ID)
         .env("SteamGameId", crate::paths::STEAM_APP_ID)
         .stdout(std::process::Stdio::piped())
@@ -285,8 +457,8 @@ pub fn spawn_helper(ids: &[u64], on_event: &mut dyn FnMut(Event)) -> Result<(), 
                     let _ = child.wait();
                     return Err(message.clone());
                 }
-                Event::Finished { .. } => finished += 1,
-                Event::Progress { .. } => {}
+                Event::Finished { .. } | Event::State { .. } => finished += 1,
+                Event::Progress { .. } | Event::Step { .. } => {}
             }
             on_event(ev);
         }
@@ -308,6 +480,8 @@ mod tests {
             Event::Progress { id: 1, done: 5, total: 10 },
             Event::Finished { id: 2, ok: true, message: "updated".into() },
             Event::Fatal { message: "no steam".into() },
+            Event::Step { id: 3, message: "unsubscribing".into() },
+            Event::State { id: 4, info: ItemState { state: 0x19, size_on_disk: Some(5), install_time: None, done: 1, total: 9 } },
         ] {
             assert_eq!(Event::from_line(&e.to_line()), Some(e));
         }
@@ -324,6 +498,17 @@ mod tests {
         assert_eq!(settled(STATE_INSTALLED, false, s(6)).map(|r| r.1), Some("already up to date".to_string()));
         assert_eq!(settled(STATE_SUBSCRIBED | STATE_INSTALLED | STATE_NEEDS_UPDATE, true, s(9)).map(|r| r.0), Some(false));
         assert!(settled(0, true, s(9)).unwrap().1.contains("not subscribed"));
+    }
+
+    #[test]
+    fn modes_and_state_words() {
+        for m in [Mode::Download, Mode::Resubscribe, Mode::Inspect] {
+            assert_eq!(Mode::parse(Some(m.arg())), m);
+        }
+        assert_eq!(Mode::parse(None), Mode::Download);
+        let st = ItemState { state: STATE_SUBSCRIBED | STATE_INSTALLED | STATE_NEEDS_UPDATE | STATE_DOWNLOADING, size_on_disk: None, install_time: None, done: 3 << 29, total: 4 << 30 };
+        assert!(st.busy() && st.needs_update() && st.subscribed());
+        assert_eq!(st.describe(), "subscribed, installed, NEEDS UPDATE, downloading, 1.5 GB of 4.0 GB downloaded");
     }
 
     #[test]

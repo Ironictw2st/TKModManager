@@ -240,3 +240,60 @@ jobs-report-send-failed =
     The report could not be sent: { $error }
 
     Use "Create mod report" and send the file by hand instead.
+
+## "Repair download": damaged or unfinished Workshop downloads
+
+repair-starting = Repair: checking { $count ->
+    [one] the damaged download
+   *[other] { $count } damaged downloads
+    }…
+# $done and $total are sizes like "1.5 GB"
+repair-downloading = Repair: Steam is downloading { $title }: { $done } of { $total } ({ $percent }%)
+repair-done = { $count ->
+    [one] Repaired: the download is whole again.
+   *[other] Repaired: { $count } downloads are whole again.
+    }
+repair-failed = Repair download did not finish:
+    { $error }
+repair-launch-title = Damaged download
+# $title is the mod's name, $file its pack, $problem a line like "Partial download: 1.5 GB of 4.0 GB is on disk."
+repair-launch-line = • { $title } ({ $file }): { $problem }
+repair-launch-broken = { $count ->
+    [one] This mod is only partly downloaded:
+   *[other] These mods are only partly downloaded:
+    }
+
+    { $items }
+
+    The game crashes while it loads a cut-off pack, so TK Mod Manager will not start it like this. Repair now? TK Mod Manager asks Steam to download it again and starts the game once the files are whole.
+repair-launch-suspect = { $count ->
+    [one] This download looks unfinished:
+   *[other] These downloads look unfinished:
+    }
+
+    { $items }
+
+    Repair it first? TK Mod Manager asks Steam to download it again and starts the game once the files are whole.
+repair-launch-busy = Steam is still busy with a download. Wait for it to finish before playing:
+
+    { $items }
+repair-button-repair-start = Repair and play
+repair-button-start-anyway = Play anyway
+repair-button-reset = Close Steam and fix it
+repair-reset-title = Fix the download by hand?
+# $items lists the mods; $why says what Steam did; $files lists what is deleted; $acf is repair-reset-acf; $space is repair-reset-space or empty
+repair-reset-text = Steam could not repair these downloads by itself:
+    { $items }
+
+    { $why }
+
+    TK Mod Manager can do the manual fix for you:
+    1. Close Steam.
+    2. Delete the broken download (only these items, nothing else):
+    { $files }
+    3. { $acf }
+    4. Start Steam again and wait until the full download is on disk.
+
+    Your other mods and your saves are not touched. { $space }
+repair-reset-acf = Rename Steam's Workshop record (a backup, not deleted: { $acf } → { $backup }). Steam rebuilds it when it starts.
+repair-reset-space = Free space: { $free } (about { $need } needed).

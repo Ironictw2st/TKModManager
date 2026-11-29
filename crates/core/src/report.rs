@@ -36,6 +36,9 @@ pub struct ReportData<'a> {
     /// Extra sections read from this PC (crash files, Windows error events, log ends), as
     /// (heading, body). Appended as they are.
     pub extras: Vec<(String, String)>,
+    /// What the Steam client says about Workshop items with a damaged or unfinished download
+    /// (`steam_ugc::ItemState::describe`), by id. Only asked for those items.
+    pub steam_state: HashMap<String, String>,
 }
 
 /// "2026-09-19 21:04 UTC"; "unknown" for 0.
@@ -99,6 +102,29 @@ fn ws_gone(m: &ModEntry, d: &ReportData) -> bool {
         && m.workshop_id.as_ref().map(|id| d.workshop.get(id).map(|w| w.from_launcher_cache).unwrap_or(true)).unwrap_or(false)
 }
 
+/// The report's own English wording of a damaged or unfinished download (the developers read
+/// the report, so it does not follow the UI language). `(text, blocks the launch)`.
+fn health_line(m: &ModEntry) -> Option<(String, bool)> {
+    use crate::pack_health::PackProblem;
+    if m.source != ModSource::Workshop {
+        return None;
+    }
+    match &m.integrity {
+        Some(PackProblem::Truncated { have, need }) => {
+            return Some((format!("PARTIAL DOWNLOAD: {} of {} is on disk; the pack is cut off and the game crashes loading it", format_bytes(*have), format_bytes(*need)), true))
+        }
+        Some(PackProblem::NotAPack { reason }) => return Some((format!("DAMAGED DOWNLOAD: the file is not a valid pack ({reason})"), true)),
+        None => {}
+    }
+    let v = crate::pack_health::verdict(m)?;
+    let d = m.disk.as_ref()?;
+    let text = match d.recorded_bytes {
+        Some(rec) if d.folder_bytes < rec => format!("UNFINISHED DOWNLOAD: {} in the item folder, Steam's record of the installed version is {}", format_bytes(d.folder_bytes), format_bytes(rec)),
+        _ => format!("UNFINISHED DOWNLOAD: {} of a newer version is waiting in Steam's download folder", format_bytes(d.leftover_bytes)),
+    };
+    Some((text, v.severity == crate::pack_health::Severity::Broken))
+}
+
 fn se_line(info: &SeInfo) -> Option<String> {
     if !info.required {
         return None;
@@ -124,7 +150,10 @@ fn pack_block(out: &mut String, n: usize, m: &ModEntry, d: &ReportData) {
             let _ = writeln!(out, "     Source:   Steam Workshop {id}  https://steamcommunity.com/sharedfiles/filedetails/?id={id}");
             let installed = m.installed_updated.unwrap_or(0);
             let latest = ws_latest(m, d.workshop);
-            let state = if ws_pending(m, d.workshop) {
+            let health = health_line(m);
+            let state = if let Some((h, _)) = &health {
+                h.as_str()
+            } else if ws_pending(m, d.workshop) {
                 "UPDATE PENDING: Steam has a newer version than the one installed"
             } else if ws_gone(m, d) {
                 "not publicly listed on Steam (unlisted, private or removed)"
@@ -157,6 +186,20 @@ fn pack_block(out: &mut String, n: usize, m: &ModEntry, d: &ReportData) {
         }
     }
     let _ = writeln!(out, "     File:     {} · modified {} · {}", format_bytes(m.size), when(m.mtime), type_name(m.pack_type));
+    if let Some(state) = m.workshop_id.as_ref().and_then(|id| d.steam_state.get(id)) {
+        let _ = writeln!(out, "     Steam says: {state}");
+    }
+    if let Some(disk) = m.disk.as_ref().filter(|_| health_line(m).is_some()) {
+        let rec = disk.recorded_bytes.map(format_bytes).unwrap_or_else(|| "unknown".into());
+        let _ = writeln!(
+            out,
+            "     Steam:    item folder {} · Steam's record {} · download folder {}{}",
+            format_bytes(disk.folder_bytes),
+            rec,
+            format_bytes(disk.leftover_bytes),
+            if disk.update_pending { " · manifest says an update is pending" } else { "" }
+        );
+    }
     let _ = writeln!(out, "     Path:     {}", m.path.replace('/', "\\"));
     if let Some(s) = d.se.get(&m.key).and_then(se_line) {
         let _ = writeln!(out, "     Needs:    {s}");
@@ -214,7 +257,10 @@ pub fn render(d: &ReportData) -> String {
     // Things worth a second look, first, so they are not lost under a long list.
     let mut notes: Vec<String> = Vec::new();
     for m in &enabled {
-        if ws_pending(m, d.workshop) {
+        if let Some((h, blocks)) = health_line(m) {
+            let what = if blocks { "TK Mod Manager will not start the game with it; use Repair download." } else { "Use Repair download before playing." };
+            notes.push(format!("{}: {h}. {what}", m.file));
+        } else if ws_pending(m, d.workshop) {
             notes.push(format!(
                 "{}: OUT OF DATE: installed version from {}, newest on Steam from {} (let Steam finish downloading, or use Force update).",
                 m.file,
@@ -627,7 +673,21 @@ fn build_with(ctx: &AppContext, profile: &Profile, launches: &[history::LaunchRe
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let extras = extras(ctx, &game, cc, se_crash);
     let coop = game.game_root.as_deref().and_then(|r| crate::coop::detect(std::path::Path::new(r))).map(|c| c.summary());
-    render(&ReportData { now, profile, scan: &scan, workshop: &ws, workshop_live: live, se: &se, game: &game, dll, coop, launches, extras })
+    // Ask the Steam client about damaged downloads only: the helper briefly counts as the game
+    // running, which is not worth it for a healthy list.
+    let damaged: Vec<u64> = ops::enabled_packs(profile, &scan)
+        .iter()
+        .filter(|m| crate::pack_health::verdict(m).is_some())
+        .filter_map(|m| m.workshop_id.as_ref()?.parse().ok())
+        .collect();
+    let steam_state = if damaged.is_empty() || game.store != paths::GameStore::Steam || crate::steam_ugc::dll_path().is_none() || crate::steam_ugc::steam_app_running() == Some(true) {
+        HashMap::new()
+    } else {
+        crate::steam_ugc::inspect_items(&damaged)
+            .map(|m| m.into_iter().map(|(id, st)| (id.to_string(), st.describe())).collect())
+            .unwrap_or_else(|e| damaged.iter().map(|id| (id.to_string(), format!("could not ask Steam ({e})"))).collect())
+    };
+    render(&ReportData { now, profile, scan: &scan, workshop: &ws, workshop_live: live, se: &se, game: &game, dll, coop, launches, extras, steam_state })
 }
 
 /// Write the report to the Desktop (or the app folder when there is none) and return its path.
@@ -942,6 +1002,8 @@ mod tests {
             installed_updated: installed,
             latest_updated: latest,
             nexus: None,
+            integrity: None,
+            disk: None,
         }
     }
 
@@ -983,7 +1045,7 @@ mod tests {
             [("1", "Core Mod", 100), ("2", "Old Mod", 200), ("4", "Audio", 100)].into_iter().map(|(i, t, u)| (i.to_string(), item(i, t, u))).collect();
         let game = paths::GamePaths::default();
         let se = HashMap::new();
-        let text = render(&ReportData { now: 1_758_000_000, profile: &profile, scan: &scan, workshop: &ws, workshop_live: Ok(()), se: &se, game: &game, dll: None, coop: None, launches: &[], extras: vec![] });
+        let text = render(&ReportData { now: 1_758_000_000, profile: &profile, scan: &scan, workshop: &ws, workshop_live: Ok(()), se: &se, game: &game, dll: None, coop: None, launches: &[], extras: vec![], steam_state: HashMap::new() });
 
         let pos = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?} in\n{text}"));
         assert!(pos("  1. core.pack") < pos("  2. old.pack"));
@@ -1002,6 +1064,29 @@ mod tests {
     }
 
     #[test]
+    fn report_names_partial_downloads() {
+        use crate::pack_health::{ItemDisk, PackProblem};
+        const GB: u64 = 1 << 30;
+        let mut ci = pack("ws:2884494238/ci.pack", ModSource::Workshop, Some("2884494238"), PackType::Mod, Some(100), Some(300));
+        ci.integrity = Some(PackProblem::Truncated { have: 3 * GB / 2, need: 4 * GB });
+        ci.disk = Some(ItemDisk { folder_bytes: 3 * GB / 2, recorded_bytes: Some(3 * GB), update_pending: true, leftover_bytes: 0 });
+        let mut rt = pack("ws:3012008202/rt.pack", ModSource::Workshop, Some("3012008202"), PackType::Mod, Some(100), Some(300));
+        rt.disk = Some(ItemDisk { folder_bytes: GB / 8, recorded_bytes: Some(4 * GB), update_pending: false, leftover_bytes: 0 });
+        let scan = vec![ci, rt];
+        let e = |k: &str| ProfileEntry { key: k.into(), enabled: true, label: None, collapsed: false };
+        let profile = Profile { name: "P".into(), entries: vec![e("ws:2884494238/ci.pack"), e("ws:3012008202/rt.pack")], dll: false, skip_intro: false, last_played: None, se_config: None };
+        let (ws, se, game) = (HashMap::new(), HashMap::new(), paths::GamePaths::default());
+        let steam_state: HashMap<String, String> = [("2884494238".to_string(), "subscribed, installed, NEEDS UPDATE".to_string())].into();
+        let text = render(&ReportData { now: 0, profile: &profile, scan: &scan, workshop: &ws, workshop_live: Ok(()), se: &se, game: &game, dll: None, coop: None, launches: &[], extras: vec![], steam_state });
+        assert!(text.contains("     Steam says: subscribed, installed, NEEDS UPDATE"), "{text}");
+        assert!(text.contains("ci.pack: PARTIAL DOWNLOAD: 1.5 GB of 4.0 GB is on disk; the pack is cut off and the game crashes loading it. TK Mod Manager will not start the game with it"), "{text}");
+        assert!(text.contains("rt.pack: UNFINISHED DOWNLOAD: 128 MB in the item folder, Steam's record of the installed version is 4.0 GB. Use Repair download"), "{text}");
+        assert!(text.contains("Steam:    item folder 1.5 GB · Steam's record 3.0 GB · download folder 0 B · manifest says an update is pending"), "{text}");
+        // The damaged state replaces the plain "out of date" line.
+        assert!(!text.contains("ci.pack: OUT OF DATE"));
+    }
+
+    #[test]
     fn offline_report_does_not_call_items_removed() {
         let scan = vec![pack("ws:3/gone.pack", ModSource::Workshop, Some("3"), PackType::Mod, Some(100), Some(100))];
         let profile = Profile {
@@ -1013,7 +1098,7 @@ mod tests {
             se_config: None,
         };
         let (ws, se, game) = (HashMap::new(), HashMap::new(), paths::GamePaths::default());
-        let text = render(&ReportData { now: 0, profile: &profile, scan: &scan, workshop: &ws, workshop_live: Err("offline".into()), se: &se, game: &game, dll: None, coop: None, launches: &[], extras: vec![] });
+        let text = render(&ReportData { now: 0, profile: &profile, scan: &scan, workshop: &ws, workshop_live: Err("offline".into()), se: &se, game: &game, dll: None, coop: None, launches: &[], extras: vec![], steam_state: HashMap::new() });
         assert!(!text.contains("not publicly listed"));
         assert!(text.contains("Steam could not be asked: offline"));
     }

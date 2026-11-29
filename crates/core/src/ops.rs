@@ -214,6 +214,8 @@ mod tests {
             installed_updated: None,
             latest_updated: None,
             nexus: None,
+            integrity: None,
+            disk: None,
         }
     }
 

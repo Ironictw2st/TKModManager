@@ -163,7 +163,17 @@ pub unsafe fn refresh(app: &Rc<App>) {
     };
     let (frame, l) = section(&stat.kind.label(), color.as_ref());
     l.add_widget(&small(&stat.text));
-    if stat.kind == StatusKind::Pending {
+    if let (Some(id), Some(_)) = (m.workshop_id.clone(), tkmm_core::pack_health::verdict(&m)) {
+        let b = QPushButton::from_q_string(&qs(t!("details-repair-download")));
+        b.set_tool_tip(&qs(t!("details-repair-download-tip")));
+        b.set_enabled(!st.game_running && !app.steam_busy.get());
+        let a = app.clone();
+        b.clicked().connect(&SlotNoArgs::new(&b, move || a.repair_downloads(vec![id.clone()])));
+        let row = QHBoxLayout::new_0a();
+        l.add_layout_1a(&row);
+        row.add_widget(&b);
+        row.add_stretch_1a(1);
+    } else if stat.kind == StatusKind::Pending {
         if let Some(id) = m.workshop_id.clone() {
             let b = QPushButton::from_q_string(&qs(t!("details-force-update")));
             b.set_enabled(!st.game_running && !app.steam_busy.get());

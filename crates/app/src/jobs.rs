@@ -6,6 +6,7 @@ use crate::events::UiEvent;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use tkmm_core::nexus::{self, InstallError, InstallRequest, Installed};
+use tkmm_core::pack_health::Severity;
 use tkmm_core::steam_ugc::{self, Event};
 
 impl App {
@@ -262,7 +263,7 @@ impl App {
                 self.set_task(&t!("jobs-steam-downloading", title = &title, percent = pct));
             }
             Event::Finished { id, ok, message } => self.steam_results.borrow_mut().push((id, ok, message)),
-            Event::Fatal { .. } => {}
+            Event::Fatal { .. } | Event::State { .. } | Event::Step { .. } => {}
         }
     }
 
@@ -327,6 +328,211 @@ impl App {
         self.mark(DIRTY_LIST | DIRTY_DETAILS);
     }
 
+    // ------------------------------------------------------------------ Repair download
+
+    /// Damaged or unfinished downloads among the active profile's packs, as
+    /// (title, file, verdict). Broken ones first.
+    fn enabled_download_problems(&self) -> Vec<(String, String, tkmm_core::pack_health::Verdict, String)> {
+        let st = self.st.borrow();
+        let mut out: Vec<_> = tkmm_core::ops::enabled_packs(&st.active(), &st.mods)
+            .into_iter()
+            .filter_map(|m| {
+                let v = tkmm_core::pack_health::verdict(m)?;
+                Some((st.title_of(&m.key), m.file.clone(), v, m.workshop_id.clone()?))
+            })
+            .collect();
+        out.sort_by_key(|p| p.2.severity != Severity::Broken);
+        out
+    }
+
+    /// May the game start with the active profile's downloads? A cut-off pack: never; offer the
+    /// repair (the game starts once it is done). A download that only looks unfinished: the
+    /// player decides, if `ask_suspect`. Returns true when the launch can go ahead.
+    pub unsafe fn downloads_ok_for_launch(self: &Rc<Self>, ask_suspect: bool) -> bool {
+        let problems = self.enabled_download_problems();
+        let broken = problems.iter().any(|p| p.2.severity == Severity::Broken);
+        if problems.is_empty() || (!broken && !ask_suspect) {
+            return true;
+        }
+        let lines: Vec<String> = problems.iter().map(|(title, file, v, _)| t!("repair-launch-line", title = title, file = file, problem = &v.text)).collect();
+        let ids: Vec<String> = problems.iter().map(|p| p.3.clone()).collect();
+        if self.steam_busy.get() {
+            crate::dialogs::error(&self.window, &t!("repair-launch-busy", items = lines.join("\n")));
+            return false;
+        }
+        if broken {
+            let pick = crate::dialogs::ask_buttons(
+                &self.window,
+                &t!("repair-launch-title"),
+                &t!("repair-launch-broken", count = problems.len(), items = lines.join("\n")),
+                &[t!("repair-button-repair-start"), t!("dialog-cancel")],
+                1,
+            );
+            if pick == 0 {
+                self.launch_after_repair.set(true);
+                self.repair_downloads(ids);
+            }
+            return false;
+        }
+        let pick = crate::dialogs::ask_buttons(
+            &self.window,
+            &t!("repair-launch-title"),
+            &t!("repair-launch-suspect", count = problems.len(), items = lines.join("\n")),
+            &[t!("repair-button-repair-start"), t!("repair-button-start-anyway"), t!("dialog-cancel")],
+            2,
+        );
+        match pick {
+            0 => {
+                self.launch_after_repair.set(true);
+                self.repair_downloads(ids);
+                false
+            }
+            1 => true,
+            _ => false,
+        }
+    }
+
+    /// "Repair download" for these Workshop items: steps 1 and 2 right away, step 3 after the
+    /// player agrees (see `tkmm_core::repair`).
+    pub unsafe fn repair_downloads(self: &Rc<Self>, ids: Vec<String>) {
+        if self.steam_busy.get() {
+            self.launch_after_repair.set(false);
+            return;
+        }
+        if self.st.borrow().game_running {
+            self.launch_after_repair.set(false);
+            return crate::dialogs::error(&self.window, &t!("jobs-steam-quit-first"));
+        }
+        let items = {
+            let st = self.st.borrow();
+            let mods = st.mods.iter().filter(|m| m.workshop_id.as_ref().map(|i| ids.contains(i)).unwrap_or(false));
+            tkmm_core::repair::items_for(mods, |id| st.workshop.get(id).map(|w| w.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| id.to_string()))
+        };
+        if items.is_empty() {
+            // Nothing damaged (any more): a plain update is what is left to do.
+            self.launch_after_repair.set(false);
+            return self.force_update(ids);
+        }
+        self.steam_busy.set(true);
+        self.repair_items.replace(items.clone());
+        self.set_task(&t!("repair-starting", count = items.len()));
+        self.mark(DIRTY_DETAILS | DIRTY_LAUNCH);
+        let ctx = self.ctx.clone();
+        self.bus.spawn(move |bus| {
+            let b = bus.clone();
+            let outcome = tkmm_core::repair::run(&ctx, items, &mut |e| b.send(UiEvent::Repair(e)));
+            if matches!(outcome, tkmm_core::repair::RepairOutcome::Fixed(_)) {
+                // The helper was Three Kingdoms as far as Steam knew; let that session end first.
+                steam_ugc::wait_until_released(std::time::Duration::from_secs(2), std::time::Duration::from_secs(10));
+            }
+            Some(UiEvent::RepairDone { outcome, reset: false })
+        });
+    }
+
+    pub unsafe fn on_repair_event(self: &Rc<Self>, e: tkmm_core::repair::RepairEvent) {
+        use tkmm_core::repair::RepairEvent;
+        match e {
+            RepairEvent::Stage(text) => self.set_task(&text),
+            RepairEvent::Progress { id, done, total } => {
+                let title = self.repair_items.borrow().iter().find(|i| i.id == id).map(|i| i.title.clone()).unwrap_or_else(|| id.to_string());
+                let pct = if total > 0 { done * 100 / total } else { 0 };
+                self.set_task(&t!(
+                    "repair-downloading",
+                    title = title,
+                    done = tkmm_core::fmt::format_bytes(done),
+                    total = tkmm_core::fmt::format_bytes(total),
+                    percent = pct
+                ));
+            }
+        }
+    }
+
+    pub unsafe fn on_repair_done(self: &Rc<Self>, outcome: tkmm_core::repair::RepairOutcome, reset: bool) {
+        use tkmm_core::repair::RepairOutcome;
+        self.steam_busy.set(false);
+        let launch = self.launch_after_repair.get();
+        match outcome {
+            RepairOutcome::Fixed(ids) => {
+                self.launch_after_repair.set(false);
+                self.set_task_done(&t!("repair-done", count = ids.len()));
+                // The launch goes on once the rescan sees the repaired files.
+                self.launch_after_scan.set(launch);
+            }
+            RepairOutcome::Failed(why) => {
+                self.launch_after_repair.set(false);
+                self.set_task("");
+                crate::dialogs::error(&self.window, &t!("repair-failed", error = why));
+            }
+            RepairOutcome::NeedsReset { items, why, .. } if !reset => self.offer_reset(items, why),
+            RepairOutcome::NeedsReset { why, .. } => {
+                self.launch_after_repair.set(false);
+                self.set_task("");
+                crate::dialogs::error(&self.window, &t!("repair-failed", error = why.join("\n")));
+            }
+        }
+        self.rescan();
+        self.mark(DIRTY_LIST | DIRTY_DETAILS | DIRTY_LAUNCH);
+    }
+
+    /// Steps 1 and 2 did not help: describe exactly what step 3 does and do it only on "yes".
+    unsafe fn offer_reset(self: &Rc<Self>, items: Vec<tkmm_core::repair::RepairItem>, why: Vec<String>) {
+        use tkmm_core::fmt::format_bytes;
+        self.set_task("");
+        let Some(ws) = self.st.borrow().paths.workshop_dir.clone() else {
+            self.launch_after_repair.set(false);
+            return crate::dialogs::error(&self.window, &t!("repair-failed", error = why.join("\n")));
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let ids: Vec<u64> = items.iter().map(|i| i.id).collect();
+        let plan = match tkmm_core::repair::plan_reset(std::path::Path::new(&ws), &ids, now) {
+            Ok(p) => p,
+            Err(e) => {
+                self.launch_after_repair.set(false);
+                return crate::dialogs::error(&self.window, &e);
+            }
+        };
+        let expected: u64 = items.iter().map(|i| i.expected_bytes.unwrap_or(0)).sum();
+        let space = tkmm_core::pack_health::free_bytes(std::path::Path::new(&ws))
+            .map(|f| t!("repair-reset-space", free = format_bytes(f), need = format_bytes(tkmm_core::pack_health::space_needed(expected))))
+            .unwrap_or_default();
+        let titles: Vec<String> = items.iter().map(|i| format!("• {}", i.title)).collect();
+        let files: Vec<String> = plan.delete.iter().map(|p| format!("   {}", p.display())).collect();
+        let acf = plan
+            .acf
+            .as_ref()
+            .map(|(acf, backup)| t!("repair-reset-acf", acf = acf.display().to_string(), backup = backup.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+            .unwrap_or_default();
+        let text = t!(
+            "repair-reset-text",
+            items = titles.join("\n"),
+            why = why.join("\n"),
+            files = files.join("\n"),
+            acf = acf,
+            space = space
+        );
+        let pick = crate::dialogs::ask_buttons(&self.window, &t!("repair-reset-title"), &text, &[t!("repair-button-reset"), t!("dialog-cancel")], 1);
+        if pick != 0 {
+            self.launch_after_repair.set(false);
+            self.mark(DIRTY_LAUNCH);
+            return;
+        }
+        if self.st.borrow().game_running {
+            self.launch_after_repair.set(false);
+            return crate::dialogs::error(&self.window, &t!("jobs-steam-quit-first"));
+        }
+        self.steam_busy.set(true);
+        self.repair_items.replace(items.clone());
+        let ctx = self.ctx.clone();
+        self.bus.spawn(move |bus| {
+            let b = bus.clone();
+            let outcome = tkmm_core::repair::run_reset(&ctx, items, plan, &mut |e| b.send(UiEvent::Repair(e)));
+            if matches!(outcome, tkmm_core::repair::RepairOutcome::Fixed(_)) {
+                steam_ugc::wait_until_released(std::time::Duration::from_secs(2), std::time::Duration::from_secs(10));
+            }
+            Some(UiEvent::RepairDone { outcome, reset: true })
+        });
+    }
+
     /// Workshop ids of every mod with a pending update.
     pub fn pending_workshop_ids(&self) -> Vec<String> {
         let st = self.st.borrow();
@@ -334,7 +540,7 @@ impl App {
         let mut ids: Vec<String> = st
             .mods
             .iter()
-            .filter(|m| tkmm_core::status::mod_status(Some(m), st.ws_of(m), cutoff).kind == tkmm_core::status::StatusKind::Pending)
+            .filter(|m| matches!(tkmm_core::status::mod_status(Some(m), st.ws_of(m), cutoff).kind, tkmm_core::status::StatusKind::Pending | tkmm_core::status::StatusKind::Broken))
             .filter_map(|m| m.workshop_id.clone())
             .collect();
         ids.sort();

@@ -99,11 +99,33 @@ Before each launch the manager checks the enabled Workshop mods against Steam an
 only for the ones with a newer version (setting: **Settings > Behaviour**). When nothing is out
 of date, the game starts right away and Steam downloads nothing.
 
+### Damaged or unfinished downloads
+
+Steam sometimes leaves a Workshop pack half-written: 1.5 GB on disk for a 4 GB upload, while
+its own records still name the old version. The game then crashes while loading the pack. The
+manager checks every Workshop pack against its own index (a pack lists the size of every file
+it holds, so a cut-off copy is plain to see) and each item folder against the size Steam
+recorded. A cut-off pack gets a red **Damaged download** status ("Partial download: 1.5 GB of
+4.0 GB is on disk."), and the manager will not start the game with it.
+
+**Repair download** (in the details pane, the right-click menu, or offered when you press Play)
+fixes it in steps, gentlest first:
+
+1. It asks Steam to download the item again, at high priority, and follows the progress.
+2. If the files are still not whole, it unsubscribes and subscribes again through Steam.
+3. If that fails too, it shows exactly what it would do and asks first: close Steam, delete
+   that item's folder and its partial download (nothing else), rename Steam's Workshop record
+   (`appworkshop_779340.acf`, kept as a backup), start Steam again and wait for the full
+   download.
+
+Before any of this it checks the drive has room (about twice the item's size). The mod report
+names damaged downloads at the top, with the sizes and what Steam says about the item.
+
 ## Mod status
 
 Each mod has a status dot. Green means up to date. Amber means it was last updated before
 the current game build, which is informational. Red means Steam (or Nexus Mods) has a newer
-version than the installed one. Grey means a local pack or no data. An **SE** chip marks mods that need the
+version than the installed one, or the download is damaged or unfinished. Grey means a local pack or no data. An **SE** chip marks mods that need the
 script extender, and it turns red when the current launch would not provide it.
 
 ### Declaring that your mod needs the script extender

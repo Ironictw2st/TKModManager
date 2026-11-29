@@ -59,6 +59,9 @@ pub enum UiEvent {
     LaunchChecked { items: HashMap<String, WorkshopItem>, stale: Vec<String> },
     SteamDl(steam_ugc::Event),
     SteamDlDone(Result<(), String>),
+    /// "Repair download": a step or download progress, then how it ended. `reset` = stage 3.
+    Repair(tkmm_core::repair::RepairEvent),
+    RepairDone { outcome: tkmm_core::repair::RepairOutcome, reset: bool },
     /// "Create mod report" finished: the file it wrote.
     Report(Result<std::path::PathBuf, String>),
     /// "Send report" finished (message for the user, or why it failed).

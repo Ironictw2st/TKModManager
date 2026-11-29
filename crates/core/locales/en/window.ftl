@@ -8,6 +8,7 @@ dialog-skip-version = Skip this version
 dialog-not-now = Not now
 dialog-copy = Copy to clipboard
 dialog-ok = OK
+dialog-cancel = Cancel
 
 ## Tray icon menu
 

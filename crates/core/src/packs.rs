@@ -89,6 +89,10 @@ pub struct ModEntry {
     pub latest_updated: Option<u64>,
     /// Nexus only: which installed file this is and what else is installed.
     pub nexus: Option<crate::nexus::NexusRef>,
+    /// Workshop only: the pack is cut off or not a pack (see `pack_health`).
+    pub integrity: Option<crate::pack_health::PackProblem>,
+    /// Workshop only: the item folder against Steam's record of it.
+    pub disk: Option<crate::pack_health::ItemDisk>,
 }
 
 pub fn make_key(source: ModSource, workshop_id: Option<&str>, file: &str) -> String {
@@ -159,16 +163,24 @@ pub fn scan(data_dir: Option<&Path>, workshop_dir: Option<&Path>, extra_dirs: &[
                     continue;
                 }
                 let Ok(files) = std::fs::read_dir(&dir) else { continue };
+                let mut disk: Option<crate::pack_health::ItemDisk> = None;
                 for f in files.flatten() {
                     let p = f.path();
                     if !p.is_file() || !is_pack(&p) {
                         continue;
                     }
-                    if let Some(mut entry) = entry_for(&p, ModSource::Workshop, Some(&id)) {
+                    // A half-downloaded pack can have a zeroed or missing header; keep it in the
+                    // list (flagged) instead of dropping it, so the player learns why it fails.
+                    let entry = entry_for(&p, ModSource::Workshop, Some(&id)).or_else(|| damaged_entry(&p, &id));
+                    if let Some(mut entry) = entry {
                         if let Some(a) = acf.get(&id) {
                             entry.installed_updated = a.installed;
                             entry.latest_updated = a.latest;
                         }
+                        if entry.integrity.is_none() {
+                            entry.integrity = crate::pack_health::check_pack_cached(&p, entry.size, entry.mtime);
+                        }
+                        entry.disk = Some(disk.get_or_insert_with(|| crate::pack_health::item_disk(ws, &id, acf.get(&id))).clone());
                         out.push(entry);
                     }
                 }
@@ -195,6 +207,30 @@ pub fn scan(data_dir: Option<&Path>, workshop_dir: Option<&Path>, extra_dirs: &[
         }
     }
     out
+}
+
+/// A Workshop `.pack` whose header cannot be read at all: listed as a damaged mod pack.
+fn damaged_entry(path: &Path, id: &str) -> Option<ModEntry> {
+    let file = path.file_name()?.to_string_lossy().into_owned();
+    let (size, mtime) = file_meta(path);
+    let integrity = crate::pack_health::check_pack(path).or_else(|| Some(crate::pack_health::PackProblem::NotAPack { reason: crate::t!("health-reason-magic") }));
+    Some(ModEntry {
+        key: make_key(ModSource::Workshop, Some(id), &file),
+        file,
+        path: path.to_string_lossy().into_owned(),
+        dir: path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+        source: ModSource::Workshop,
+        workshop_id: Some(id.to_owned()),
+        pack_type: PackType::Mod,
+        size,
+        mtime,
+        preview_path: None,
+        installed_updated: None,
+        latest_updated: None,
+        nexus: None,
+        integrity,
+        disk: None,
+    })
 }
 
 pub(crate) fn entry_for(path: &Path, source: ModSource, workshop_id: Option<&str>) -> Option<ModEntry> {
@@ -228,12 +264,35 @@ pub(crate) fn entry_for(path: &Path, source: ModSource, workshop_id: Option<&str
         installed_updated: None,
         latest_updated: None,
         nexus: None,
+        integrity: None,
+        disk: None,
     })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A plain Workshop mod entry for other modules' tests.
+    pub(crate) fn sample_entry() -> ModEntry {
+        ModEntry {
+            key: "ws:1/a.pack".into(),
+            file: "a.pack".into(),
+            path: String::new(),
+            dir: String::new(),
+            source: ModSource::Workshop,
+            workshop_id: Some("1".into()),
+            pack_type: PackType::Mod,
+            size: 0,
+            mtime: 0,
+            preview_path: None,
+            installed_updated: None,
+            latest_updated: None,
+            nexus: None,
+            integrity: None,
+            disk: None,
+        }
+    }
 
     #[test]
     fn decodes_pfh5_types() {

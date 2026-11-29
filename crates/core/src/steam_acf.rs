@@ -11,6 +11,19 @@ use std::path::{Path, PathBuf};
 pub struct AcfItem {
     pub installed: Option<u64>,
     pub latest: Option<u64>,
+    /// `size` in `WorkshopItemsInstalled`: bytes of the installed version, every file counted.
+    pub size: Option<u64>,
+    pub manifest: Option<u64>,
+    pub latest_manifest: Option<u64>,
+}
+
+impl AcfItem {
+    /// Steam knows of a newer version than the one installed (by date or by depot manifest).
+    pub fn update_pending(&self) -> bool {
+        let by_date = matches!((self.latest, self.installed), (Some(l), Some(i)) if l > i);
+        let by_manifest = matches!((self.latest_manifest, self.manifest), (Some(l), Some(i)) if l != i);
+        by_date || by_manifest
+    }
 }
 
 /// `...\steamapps\workshop\content\779340` → `...\steamapps\workshop\appworkshop_779340.acf`.
@@ -70,6 +83,9 @@ pub fn parse(text: &str) -> HashMap<String, AcfItem> {
                     match *key {
                         "timeupdated" => item.installed = item.installed.or(n),
                         "latest_timeupdated" => item.latest = n.or(item.latest),
+                        "size" if stack[1] == "WorkshopItemsInstalled" => item.size = value.parse().ok(),
+                        "manifest" => item.manifest = item.manifest.or(n),
+                        "latest_manifest" => item.latest_manifest = n.or(item.latest_manifest),
                         _ => {}
                     }
                 }
@@ -122,8 +138,12 @@ mod tests {
     #[test]
     fn reads_installed_and_latest() {
         let m = parse(SAMPLE);
-        assert_eq!(m["111"], AcfItem { installed: Some(1000), latest: Some(1500) });
-        assert_eq!(m["222"], AcfItem { installed: Some(2000), latest: Some(2000) });
+        assert_eq!(m["111"], AcfItem { installed: Some(1000), latest: Some(1500), size: Some(10), manifest: Some(1), latest_manifest: None });
+        assert_eq!(m["222"], AcfItem { installed: Some(2000), latest: Some(2000), size: Some(10), manifest: None, latest_manifest: None });
+        assert!(m["111"].update_pending());
+        assert!(!m["222"].update_pending());
+        let new_manifest = AcfItem { manifest: Some(1), latest_manifest: Some(2), ..m["222"] };
+        assert!(new_manifest.update_pending());
         assert!(!m.contains_key("779340"));
     }
 

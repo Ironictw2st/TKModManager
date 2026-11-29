@@ -650,6 +650,10 @@ impl ModListUi {
                 }
                 let _ = &this;
             }));
+            if let (Some(id), Some(_)) = (ws_ids.clone(), m.as_ref().and_then(tkmm_core::pack_health::verdict)) {
+                let this = app.clone();
+                add(&t!("mods-menu-repair-download"), !running && !app.steam_busy.get(), Box::new(move || this.repair_downloads(vec![id.clone()])));
+            }
             let this = app.clone();
             add(&t!("mods-menu-force-update"), ws_ids.is_some() &&!running && !app.steam_busy.get(), Box::new(move || {
                 if let Some(id) = &ws_ids {
@@ -825,7 +829,7 @@ impl ModListUi {
                 _ => {}
             }
             match f.status.as_str() {
-                "pending" if stat.kind != StatusKind::Pending => continue,
+                "pending" if !matches!(stat.kind, StatusKind::Pending | StatusKind::Broken) => continue,
                 "old" if stat.kind != StatusKind::Old => continue,
                 "se" if !req.required => continue,
                 _ => {}

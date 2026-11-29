@@ -55,6 +55,9 @@ steam-download-updated = updated
 steam-download-current = already up to date
 steam-not-subscribed = you are not subscribed to this item (unsubscribed or deleted?)
 # $state is a hexadecimal number
+steam-step-unsubscribe = unsubscribing so Steam starts the download from scratch
+steam-step-subscribe = subscribing again
+steam-resubscribe-failed = Steam did not subscribe to the item again; subscribe on its Workshop page
 steam-download-unfinished = Steam did not finish the download (item state { $state })
 err-steam-api = Steam API: { $error }
 

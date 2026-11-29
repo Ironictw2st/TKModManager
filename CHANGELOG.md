@@ -4,6 +4,17 @@ The section for a tagged version becomes that release's notes, shown in the app'
 
 ## [Unreleased]
 
+### Fixed
+- **Half-downloaded Workshop mods are caught and repaired.** Steam can leave a pack partly
+  written (say 1.5 GB of 4.0 GB) while its records still name the old version, and the game
+  crashes loading it. Such a mod looked up to date, because its file had a new date. The manager
+  now checks each Workshop pack against its own index and each item folder against Steam's
+  record, shows **Damaged download: Partial download: 1.5 GB of 4.0 GB is on disk**, and never
+  starts the game with a cut-off pack. **Repair download** asks Steam to download it again, then
+  resubscribes, and as a last resort (after asking) closes Steam, clears only that item's broken
+  download, keeps a backup of Steam's Workshop record and waits for the full download. It checks
+  the drive has room first. The mod report lists damaged downloads at the top.
+
 ## [0.7.0] - 2026-11-11
 
 ### Fixed

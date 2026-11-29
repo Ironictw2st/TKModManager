@@ -105,6 +105,7 @@ mods-menu-disable =
     }
 mods-menu-open-workshop = Open in Workshop
 mods-menu-force-update = Force update from Steam
+mods-menu-repair-download = Repair download
 mods-menu-open-nexus = Open on Nexus Mods
 mods-menu-version = Version
 mods-menu-delete-version = Delete this version…
@@ -136,6 +137,8 @@ details-group-help = Every mod below this group header, up to the next group, be
 details-missing-pack = Missing pack
 details-missing-pack-help = This profile entry points at a pack that is no longer installed (unsubscribed or deleted). It is skipped at launch.
 details-force-update = Force update from Steam
+details-repair-download = Repair download
+details-repair-download-tip = Asks Steam to download this item again and checks the files are whole. If Steam can't, TK Mod Manager offers to clear the broken download for you (it asks first).
 details-nexus-title = Nexus Mods
 details-nexus-author = by { $author }
 details-nexus-versions =

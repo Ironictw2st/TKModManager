@@ -65,8 +65,11 @@ fn main() {
     if argv.get(1).map(String::as_str) == Some(tkmm_core::steam_ugc::HELPER_FLAG) {
         // Its messages are shown by the main window: same language.
         tkmm_core::i18n::init(&AppContext::load().settings().language);
-        let ids = tkmm_core::steam_ugc::parse_ids(argv.get(2).map(String::as_str).unwrap_or(""));
-        std::process::exit(tkmm_core::steam_ugc::run_helper(&ids));
+        use tkmm_core::steam_ugc as ugc;
+        let ids = ugc::parse_ids(argv.get(2).map(String::as_str).unwrap_or(""));
+        let mode = ugc::Mode::parse(argv.get(3).map(String::as_str));
+        let timeout = argv.get(4).and_then(|s| s.parse().ok()).map(std::time::Duration::from_secs).unwrap_or(ugc::DEFAULT_TIMEOUT);
+        std::process::exit(ugc::run_helper_mode(&ids, mode, timeout));
     }
     install_panic_hook();
     let startup = cli::parse(argv.clone());

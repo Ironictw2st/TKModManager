@@ -1,6 +1,8 @@
 //! Per-mod status (the dot in the mod list) and the script-extender requirement.
 //!
-//!   Pending  red    Steam has a newer version than the one installed
+//!   Broken   red    the download is cut off or damaged (see `pack_health`); never launched
+//!   Pending  red    Steam has a newer version than the one installed, or the download looks
+//!                   unfinished
 //!   Old      amber  last Workshop update predates the current game build (informational)
 //!   Ok       green  up to date
 //!   Unknown  grey   Workshop item without update data
@@ -19,6 +21,7 @@ use std::cmp::Ordering;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StatusKind {
+    Broken,
     Pending,
     Old,
     Ok,
@@ -29,6 +32,7 @@ pub enum StatusKind {
 impl StatusKind {
     pub fn label(self) -> String {
         match self {
+            StatusKind::Broken => t!("status-broken"),
             StatusKind::Pending => t!("status-pending"),
             StatusKind::Old => t!("status-old"),
             StatusKind::Ok => t!("status-ok"),
@@ -39,11 +43,12 @@ impl StatusKind {
     /// Sort weight: problems first.
     pub fn rank(self) -> u8 {
         match self {
-            StatusKind::Pending => 0,
-            StatusKind::Old => 1,
-            StatusKind::Unknown => 2,
-            StatusKind::Local => 3,
-            StatusKind::Ok => 4,
+            StatusKind::Broken => 0,
+            StatusKind::Pending => 1,
+            StatusKind::Old => 2,
+            StatusKind::Unknown => 3,
+            StatusKind::Local => 4,
+            StatusKind::Ok => 5,
         }
     }
 }
@@ -70,9 +75,15 @@ pub fn mod_status(m: Option<&ModEntry>, ws: Option<&WorkshopItem>, cutoff: u64) 
     let api = ws.filter(|w| !w.from_launcher_cache && w.time_updated > 0).map(|w| w.time_updated).unwrap_or(0);
     let latest = Some(m.latest_updated.unwrap_or(0).max(api)).filter(|v| *v > 0);
     let installed = m.installed_updated;
+    // A damaged or unfinished download outranks every date: its pack crashes the game.
+    if let Some(v) = crate::pack_health::verdict(m) {
+        let kind = if v.severity == crate::pack_health::Severity::Broken { StatusKind::Broken } else { StatusKind::Pending };
+        return ModStatus { kind, text: t!("status-health-text", problem = v.text), latest, installed };
+    }
     if let (Some(l), Some(i)) = (latest, installed) {
         // A pack written after the newest version was published is that version: Steam's
         // manifest can go stale (client updates desync it) and keep an old `timeupdated`.
+        // (A partial download also has a new date; the health check above catches that.)
         if l > i && m.mtime < l {
             return ModStatus {
                 kind: StatusKind::Pending,
@@ -96,7 +107,8 @@ pub fn mod_status(m: Option<&ModEntry>, ws: Option<&WorkshopItem>, cutoff: u64) 
     ModStatus { kind: StatusKind::Ok, text: t!("status-ok-text", updated = format_date(published)), latest, installed }
 }
 
-/// Workshop ids among `mods` that have an update Steam has not installed yet (the red dot).
+/// Workshop ids among `mods` that have an update Steam has not installed yet, or a damaged or
+/// unfinished download (the red dot).
 /// Only these are worth asking Steam to download before a launch: `DownloadItem` fetches an
 /// item again even when it is already current.
 pub fn stale_workshop_ids<'a>(mods: impl IntoIterator<Item = &'a ModEntry>, ws: &std::collections::HashMap<String, WorkshopItem>) -> Vec<String> {
@@ -105,7 +117,7 @@ pub fn stale_workshop_ids<'a>(mods: impl IntoIterator<Item = &'a ModEntry>, ws: 
         .filter(|m| m.source == ModSource::Workshop)
         .filter_map(|m| {
             let id = m.workshop_id.as_ref()?;
-            (mod_status(Some(m), ws.get(id), 0).kind == StatusKind::Pending).then(|| id.clone())
+            matches!(mod_status(Some(m), ws.get(id), 0).kind, StatusKind::Pending | StatusKind::Broken).then(|| id.clone())
         })
         .collect();
     ids.sort();
@@ -304,6 +316,8 @@ mod tests {
             installed_updated: installed,
             latest_updated: latest,
             nexus: None,
+            integrity: None,
+            disk: None,
         }
     }
 
@@ -322,6 +336,23 @@ mod tests {
         assert_eq!(mod_status(Some(&m(ModSource::Data, None, None)), None, 500).kind, StatusKind::Local);
         assert_eq!(mod_status(Some(&m(ModSource::Folder, None, None)), None, 500).kind, StatusKind::Local);
         assert_eq!(mod_status(None, None, 500).kind, StatusKind::Unknown);
+    }
+
+    #[test]
+    fn damaged_downloads_beat_dates() {
+        use crate::pack_health::{ItemDisk, PackProblem};
+        let w = ModSource::Workshop;
+        // The player's case: Steam wrote part of the new version (new date on the file) but its
+        // manifest still says the old one. The date rule alone called that up to date.
+        let cut = ModEntry { mtime: 1600, integrity: Some(PackProblem::Truncated { have: 1 << 30, need: 4 << 30 }), ..m(w, Some(1000), Some(1500)) };
+        let st = mod_status(Some(&cut), None, 500);
+        assert_eq!(st.kind, StatusKind::Broken);
+        assert!(st.text.contains("1.0 GB of 4.0 GB"), "{}", st.text);
+        let small = ModEntry { mtime: 1600, disk: Some(ItemDisk { folder_bytes: 1 << 30, recorded_bytes: Some(4 << 30), ..Default::default() }), ..m(w, Some(1000), Some(1500)) };
+        assert_eq!(mod_status(Some(&small), None, 500).kind, StatusKind::Pending);
+        let mut api = std::collections::HashMap::new();
+        api.insert("1".to_string(), WorkshopItem { id: "1".into(), ..Default::default() });
+        assert_eq!(stale_workshop_ids(&[cut], &api), vec!["1".to_string()]);
     }
 
     #[test]
