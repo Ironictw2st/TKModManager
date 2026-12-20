@@ -666,23 +666,36 @@ impl App {
                 return;
             }
         }
+        // Automatic updates are disabled or the player skipped the wait.
+        let ids = self.enabled_workshop_ids();
+        if let Some(dir) = self.ctx.game_paths().workshop_dir.filter(|_| !ids.is_empty()) {
+            let acf = tkmm_core::steam_acf::workshop_items(std::path::Path::new(&dir));
+            let pending: Vec<_> = ids.iter().filter(|id| acf.get(*id).is_some_and(|a| a.evidence.mismatch()))
+                .map(|id| self.st.borrow().workshop.get(id).map(|w| w.title.clone()).unwrap_or_else(|| id.clone())).collect();
+            if !pending.is_empty() && !crate::dialogs::confirm(&self.window, &t!("jobs-steam-update-title"),
+                &t!("jobs-steam-update-incomplete", items = pending.join("\n"))) {
+                self.set_launch_message("idle", "");
+                return;
+            }
+        }
         self.launch_now();
     }
 
     /// Look up the newest publish times of `ids` and hand only the out-of-date ones to Steam
     /// (`UiEvent::LaunchChecked`). Asking Steam for every item re-downloads them all.
     fn check_workshop_before_launch(self: &Rc<Self>, ids: Vec<String>) {
-        let mods: Vec<tkmm_core::packs::ModEntry> = {
-            let st = self.st.borrow();
-            ops::enabled_packs(&st.active(), &st.mods).into_iter().cloned().collect()
-        };
+        let ctx = self.ctx.clone();
+        let profile = self.st.borrow().active();
         self.bus.spawn(move |_| {
+            // Steam may have replaced a pack while the manager was already open.
+            let scan = ctx.scan();
+            let mods = ops::enabled_packs(&profile, &scan);
             // Offline: the cache and Steam's own manifest still catch most pending updates.
             let items = tkmm_core::workshop::workshop_latest(&ids).unwrap_or_else(|e| {
                 eprintln!("pre-launch Workshop check: {e}");
                 tkmm_core::workshop::workshop_cached()
             });
-            let stale = tkmm_core::status::stale_workshop_ids(&mods, &items);
+            let stale = tkmm_core::status::stale_workshop_ids(mods, &items);
             Some(UiEvent::LaunchChecked { items, stale })
         });
     }

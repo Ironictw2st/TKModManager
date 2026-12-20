@@ -63,6 +63,7 @@ pub struct ModStatus {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkshopUpdate {
+    ManifestMismatch,
     Pending,
     PossiblyStale,
     Current,
@@ -78,18 +79,19 @@ pub(crate) fn workshop_update(m: &ModEntry, ws: Option<&WorkshopItem>) -> (Optio
     let evidence = m.workshop_evidence;
     let same = evidence.manifest.zip(evidence.latest_manifest).map(|(i, l)| i == l);
     let state = match m.installed_updated {
+        _ if evidence.mismatch() => ManifestMismatch,
         None | Some(0) => Unknown,
         _ if latest == 0 => Unknown,
         Some(i) if latest > i => {
             if m.mtime >= latest || (same == Some(true) && m.latest_updated == Some(latest)) {
                 PossiblyStale
-            } else if m.mtime == 0 && same != Some(false) {
+            } else if m.mtime == 0 {
                 Unknown
             } else {
                 Pending
             }
         }
-        Some(i) if same == Some(false) || i > latest => PossiblyStale,
+        Some(i) if i > latest => PossiblyStale,
         _ => Current,
     };
     (Some(latest).filter(|v| *v > 0), state)
@@ -112,6 +114,9 @@ pub fn mod_status(m: Option<&ModEntry>, ws: Option<&WorkshopItem>, cutoff: u64) 
     if let Some(v) = crate::pack_health::verdict(m) {
         let kind = if v.severity == crate::pack_health::Severity::Broken { StatusKind::Broken } else { StatusKind::Pending };
         return ModStatus { kind, text: t!("status-health-text", problem = v.text), latest, installed };
+    }
+    if state == WorkshopUpdate::ManifestMismatch {
+        return ModStatus { kind: StatusKind::Pending, text: t!("status-manifest-mismatch"), latest, installed };
     }
     if let (WorkshopUpdate::Pending, Some(l), Some(i)) = (state, latest, installed) {
         return ModStatus {
@@ -385,6 +390,22 @@ mod tests {
         let mut api = std::collections::HashMap::new();
         api.insert("1".to_string(), WorkshopItem { id: "1".into(), ..Default::default() });
         assert_eq!(stale_workshop_ids(&[cut], &api), vec!["1".to_string()]);
+    }
+
+    #[test]
+    fn rollback_with_fresh_file_is_pending_even_without_dates() {
+        let mut item = m(ModSource::Workshop, Some(1713368187), Some(1797799241));
+        item.mtime = 1797799338;
+        item.workshop_evidence.manifest = Some(5741907167934993958);
+        item.workshop_evidence.latest_manifest = Some(8262576342844368900);
+        for dates in [Some(1713368187), Some(1797799241), None] {
+            item.installed_updated = dates;
+            assert_eq!(mod_status(Some(&item), None, 0).kind, StatusKind::Pending);
+            assert_eq!(stale_workshop_ids([&item], &Default::default()), vec!["1"]);
+        }
+        item.installed_updated = item.latest_updated;
+        item.workshop_evidence.manifest = item.workshop_evidence.latest_manifest;
+        assert_eq!(mod_status(Some(&item), None, 0).kind, StatusKind::Ok);
     }
 
     #[test]

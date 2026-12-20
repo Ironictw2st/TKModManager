@@ -47,3 +47,4 @@ se-unmet-too-old = Needs script extender { $range }; v{ $installed } is installe
 se-unmet-too-new = Supports script extender { $range } only; v{ $installed } is installed.
 se-unmet-some-too-old = Some mods need a newer script extender than v{ $installed }.
 se-unmet-some-too-new = Some mods do not support script extender v{ $installed }.
+status-manifest-mismatch = Update pending. Steam installed a different Workshop version from the latest one. Use "Force update from Steam" before playing.

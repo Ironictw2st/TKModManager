@@ -423,9 +423,52 @@ pub fn parse_ids(arg: &str) -> Vec<u64> {
     arg.split(',').filter_map(|s| s.trim().parse().ok()).collect()
 }
 
-/// Run the helper for `ids` and forward its events. Blocking; for a worker thread.
-pub fn spawn_helper(ids: &[u64], on_event: &mut dyn FnMut(Event)) -> Result<(), String> {
-    spawn_helper_mode(ids, Mode::Download, DEFAULT_TIMEOUT, on_event)
+/// The Steam client can report "installed" for an old author snapshot. Keep the
+/// target across the download, even if Steam rewrites both IDs to the old one.
+fn verified(before: Option<&crate::steam_acf::AcfItem>, after: Option<&crate::steam_acf::AcfItem>) -> bool {
+    if after.is_some_and(|a| a.evidence.mismatch()) {
+        return false;
+    }
+    let Some(old) = before.filter(|a| a.evidence.mismatch()) else { return true };
+    let Some(new) = after else { return false };
+    new.evidence.manifest == old.evidence.latest_manifest
+        || (new.evidence.manifest.is_some() && new.evidence.manifest == new.evidence.latest_manifest
+            && matches!((new.installed, old.latest), (Some(i), Some(l)) if i > l))
+}
+
+/// Forward progress immediately. Only confirm success after the helper exits and Steam
+/// has had a chance to flush the Workshop manifest.
+pub fn spawn_helper(ids: &[u64], workshop: Option<&Path>, on_event: &mut dyn FnMut(Event)) -> Result<(), String> {
+    let read = || workshop.map(crate::steam_acf::workshop_items).unwrap_or_default();
+    let before = read();
+    let mut finished = Vec::new();
+    spawn_helper_mode(ids, Mode::Download, DEFAULT_TIMEOUT, &mut |e| match e {
+        Event::Finished { .. } => finished.push(e),
+        _ => on_event(e),
+    })?;
+    let start = Instant::now();
+    let after = loop {
+        let after = read();
+        if start.elapsed() >= Duration::from_secs(5) || finished.iter().all(|e| {
+            let Event::Finished { id, ok: true, .. } = e else { return true };
+            let key = id.to_string();
+            verified(before.get(&key), after.get(&key))
+        }) {
+            break after;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    for mut event in finished {
+        if let Event::Finished { id, ok, message } = &mut event {
+            let key = id.to_string();
+            if *ok && !verified(before.get(&key), after.get(&key)) {
+                *ok = false;
+                *message = t!("steam-version-unverified");
+            }
+        }
+        on_event(event);
+    }
+    Ok(())
 }
 
 /// What Steam says about each of `ids` (read-only). Blocking.
@@ -483,6 +526,28 @@ pub fn spawn_helper_mode(ids: &[u64], mode: Mode, timeout: Duration, on_event: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_requires_the_target_manifest() {
+        use crate::steam_acf::{AcfItem, WorkshopEvidence};
+        let old = AcfItem {
+            installed: Some(10), latest: Some(20),
+            evidence: WorkshopEvidence { manifest: Some(11), latest_manifest: Some(22), ..Default::default() },
+            ..Default::default()
+        };
+        let mut new = old;
+        assert!(!verified(Some(&old), Some(&new)));
+        assert!(!verified(Some(&old), None));
+        new.evidence.latest_manifest = Some(11);
+        assert!(!verified(Some(&old), Some(&new)));
+        new.evidence.latest_manifest = Some(22);
+        new.evidence.manifest = Some(22);
+        assert!(verified(Some(&old), Some(&new)));
+        new.evidence.latest_manifest = Some(33);
+        new.evidence.manifest = Some(33);
+        new.installed = Some(30);
+        assert!(verified(Some(&old), Some(&new)));
+    }
 
     #[test]
     fn events_round_trip() {

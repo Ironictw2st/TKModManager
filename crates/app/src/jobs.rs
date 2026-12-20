@@ -248,9 +248,10 @@ impl App {
         self.steam_busy.set(true);
         self.steam_results.borrow_mut().clear();
         self.set_task(&t!("jobs-steam-updating", count = ids.len()));
+        let workshop = self.ctx.game_paths().workshop_dir.map(std::path::PathBuf::from);
         self.bus.spawn(move |bus| {
             let b = bus.clone();
-            let r = steam_ugc::spawn_helper(&ids, &mut |e| b.send(UiEvent::SteamDl(e)));
+            let r = steam_ugc::spawn_helper(&ids, workshop.as_deref(), &mut |e| b.send(UiEvent::SteamDl(e)));
             Some(UiEvent::SteamDlDone(r))
         });
     }

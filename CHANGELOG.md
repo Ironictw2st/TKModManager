@@ -4,6 +4,18 @@ The section for a tagged version becomes that release's notes, shown in the app'
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-20
+
+### Fixed
+- **Detect Workshop rollbacks.** Steam can download an older version of a mod and give the
+  file today's date. The mod list and diagnostic report now flag an update whenever the
+  installed and latest Steam manifest IDs differ, even if Steam says the item is current.
+- **Check again before playing.** The manager checks for changes made while it was open.
+  If you skip automatic updates, it warns you before starting with mismatched versions.
+- **Verify Force Update.** After Steam finishes, the manager checks the installed manifest
+  against the requested version. If it cannot confirm the update, it warns you before
+  continuing a pending launch.
+
 ## [0.7.2] - 2026-12-20
 
 ### Fixed

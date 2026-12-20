@@ -24,12 +24,18 @@ pub struct WorkshopEvidence {
     pub needs_update: Option<bool>,
 }
 
+impl WorkshopEvidence {
+    /// IDs identify content. Steam can install an old author snapshot with today's file date.
+    pub fn mismatch(&self) -> bool {
+        matches!((self.manifest, self.latest_manifest), (Some(i), Some(l)) if i != l)
+    }
+}
+
 impl AcfItem {
     /// Steam knows of a newer version than the one installed (by date or by depot manifest).
     pub fn update_pending(&self) -> bool {
         let by_date = matches!((self.latest, self.installed), (Some(l), Some(i)) if l > i);
-        let by_manifest = matches!((self.evidence.latest_manifest, self.evidence.manifest), (Some(l), Some(i)) if l != i);
-        by_date || by_manifest
+        by_date || self.evidence.mismatch()
     }
 }
 

@@ -91,6 +91,7 @@ fn ws_status(m: &ModEntry, d: &ReportData) -> (Option<u64>, WorkshopUpdate, bool
 }
 
 fn reconcile_update(inferred: WorkshopUpdate, live: Option<bool>) -> WorkshopUpdate {
+    if inferred == WorkshopUpdate::ManifestMismatch { return inferred; }
     match live {
         Some(true) => WorkshopUpdate::Pending,
         Some(false) if inferred == WorkshopUpdate::Pending => WorkshopUpdate::PossiblyStale,
@@ -171,6 +172,7 @@ fn pack_block(out: &mut String, n: usize, m: &ModEntry, d: &ReportData) {
             let (latest, update, confirmed) = ws_status(m, d);
             let health = health_line(m);
             let state = health.as_ref().map(|(msg, _)| msg.as_str()).unwrap_or_else(|| match update {
+                WorkshopUpdate::ManifestMismatch => "UPDATE PENDING (installed and latest Steam manifest IDs differ)",
                 WorkshopUpdate::Pending if confirmed =>
                     "UPDATE PENDING (Steam client reports an update or download)",
                 WorkshopUpdate::Pending => "LIKELY UPDATE PENDING (inferred from dates)",
@@ -286,6 +288,9 @@ pub fn render(d: &ReportData) -> String {
             notes.push(format!("{}: {h}. {what}", m.file));
         } else if m.source == ModSource::Workshop {
             match ws_status(m, d) {
+                (_, WorkshopUpdate::ManifestMismatch, _) => notes.push(format!(
+                    "{}: UPDATE PENDING: installed and latest Steam manifest IDs differ. Use Force update and check the IDs again before playing.", m.file
+                )),
                 (_, WorkshopUpdate::Pending, true) => notes.push(format!(
                     "{}: UPDATE PENDING according to the Steam client. Check Steam Downloads.", m.file
                 )),
@@ -1083,16 +1088,16 @@ mod tests {
             [("1", "Core Mod", 100), ("2", "Old Mod", 200), ("4", "Audio", 100)].into_iter().map(|(i, t, u)| (i.to_string(), item(i, t, u))).collect();
         let game = paths::GamePaths::default();
         let se = HashMap::new();
-        let text = render(&ReportData { steam_states: HashMap::from([(4, crate::steam_ugc::ItemState { state: 37, ..Default::default() })]), hashes: HashMap::from([("ws:1/core.pack".into(), "abc123".into())]), now: 1_758_000_000, profile: &profile, scan: &scan, workshop: &ws, workshop_live: Ok(()), se: &se, game: &game, dll: None, coop: None, launches: &[], extras: vec![] });
+        let text = render(&ReportData { steam_states: HashMap::from([(1, crate::steam_ugc::ItemState { state: 5, ..Default::default() }), (4, crate::steam_ugc::ItemState { state: 37, ..Default::default() })]), hashes: HashMap::from([("ws:1/core.pack".into(), "abc123".into())]), now: 1_758_000_000, profile: &profile, scan: &scan, workshop: &ws, workshop_live: Ok(()), se: &se, game: &game, dll: None, coop: None, launches: &[], extras: vec![] });
 
         let pos = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?} in\n{text}"));
         assert!(pos("  1. core.pack") < pos("  2. old.pack"));
         assert!(text.contains("Title:    Core Mod"));
         assert!(text.contains("https://steamcommunity.com/sharedfiles/filedetails/?id=1"));
         assert!(text.contains("old.pack: LIKELY UPDATE PENDING"));
-        assert!(text.contains("core.pack: Steam metadata may be stale"));
+        assert!(text.contains("core.pack: UPDATE PENDING: installed and latest Steam manifest IDs differ"));
         assert!(!text.contains("core.pack: LIKELY UPDATE PENDING"));
-        assert!(text.contains("POSSIBLY STALE STEAM METADATA"));
+        assert!(!text.contains("POSSIBLY STALE STEAM METADATA"));
         assert!(text.contains("audio.pack: UPDATE PENDING according to the Steam client"));
         assert!(text.contains("download queued"));
         assert!(text.contains("SHA-256 (cached): abc123"));
@@ -1137,6 +1142,7 @@ mod tests {
     #[test]
     fn client_disagreement_downgrades_date_warning() {
         use WorkshopUpdate::*;
+        assert_eq!(reconcile_update(ManifestMismatch, Some(false)), ManifestMismatch);
         assert_eq!(reconcile_update(Pending, Some(false)), PossiblyStale);
         assert_eq!(reconcile_update(Pending, None), Pending);
         assert_eq!(reconcile_update(PossiblyStale, Some(true)), Pending);
