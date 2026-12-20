@@ -61,6 +61,40 @@ pub struct ModStatus {
     pub installed: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkshopUpdate {
+    Pending,
+    PossiblyStale,
+    Current,
+    Unknown,
+}
+
+/// A local manifest ID only describes the release known to the local Steam client.
+/// A newer API date can supersede even a matching pair of local IDs.
+pub(crate) fn workshop_update(m: &ModEntry, ws: Option<&WorkshopItem>) -> (Option<u64>, WorkshopUpdate) {
+    use WorkshopUpdate::*;
+    let api = ws.filter(|w| !w.from_launcher_cache).map(|w| w.time_updated).unwrap_or(0);
+    let latest = m.latest_updated.unwrap_or(0).max(api);
+    let evidence = m.workshop_evidence;
+    let same = evidence.manifest.zip(evidence.latest_manifest).map(|(i, l)| i == l);
+    let state = match m.installed_updated {
+        None | Some(0) => Unknown,
+        _ if latest == 0 => Unknown,
+        Some(i) if latest > i => {
+            if m.mtime >= latest || (same == Some(true) && m.latest_updated == Some(latest)) {
+                PossiblyStale
+            } else if m.mtime == 0 && same != Some(false) {
+                Unknown
+            } else {
+                Pending
+            }
+        }
+        Some(i) if same == Some(false) || i > latest => PossiblyStale,
+        _ => Current,
+    };
+    (Some(latest).filter(|v| *v > 0), state)
+}
+
 pub fn mod_status(m: Option<&ModEntry>, ws: Option<&WorkshopItem>, cutoff: u64) -> ModStatus {
     let Some(m) = m else {
         return ModStatus { kind: StatusKind::Unknown, text: t!("status-not-installed"), latest: None, installed: None };
@@ -72,26 +106,23 @@ pub fn mod_status(m: Option<&ModEntry>, ws: Option<&WorkshopItem>, cutoff: u64) 
         let text = if m.source == ModSource::Data { t!("status-local-data") } else { t!("status-local-folder") };
         return ModStatus { kind: StatusKind::Local, text, latest: None, installed: None };
     }
-    let api = ws.filter(|w| !w.from_launcher_cache && w.time_updated > 0).map(|w| w.time_updated).unwrap_or(0);
-    let latest = Some(m.latest_updated.unwrap_or(0).max(api)).filter(|v| *v > 0);
+    let (latest, state) = workshop_update(m, ws);
     let installed = m.installed_updated;
     // A damaged or unfinished download outranks every date: its pack crashes the game.
     if let Some(v) = crate::pack_health::verdict(m) {
         let kind = if v.severity == crate::pack_health::Severity::Broken { StatusKind::Broken } else { StatusKind::Pending };
         return ModStatus { kind, text: t!("status-health-text", problem = v.text), latest, installed };
     }
-    if let (Some(l), Some(i)) = (latest, installed) {
-        // A pack written after the newest version was published is that version: Steam's
-        // manifest can go stale (client updates desync it) and keep an old `timeupdated`.
-        // (A partial download also has a new date; the health check above catches that.)
-        if l > i && m.mtime < l {
-            return ModStatus {
-                kind: StatusKind::Pending,
-                text: t!("status-pending-text", latest = format_date(l), installed = format_date(i)),
-                latest,
-                installed,
-            };
-        }
+    if let (WorkshopUpdate::Pending, Some(l), Some(i)) = (state, latest, installed) {
+        return ModStatus {
+            kind: StatusKind::Pending,
+            text: t!("status-pending-text", latest = format_date(l), installed = format_date(i)),
+            latest,
+            installed,
+        };
+    }
+    if state == WorkshopUpdate::PossiblyStale || (state == WorkshopUpdate::Unknown && latest.is_some()) {
+        return ModStatus { kind: StatusKind::Unknown, text: t!("status-unverified"), latest, installed };
     }
     let Some(published) = latest.or(installed) else {
         return ModStatus { kind: StatusKind::Unknown, text: t!("status-no-info"), latest: None, installed };
@@ -311,10 +342,11 @@ mod tests {
             workshop_id: Some("1".into()),
             pack_type: PackType::Mod,
             size: 0,
-            mtime: 0,
+            mtime: 1,
             preview_path: None,
             installed_updated: installed,
             latest_updated: latest,
+            workshop_evidence: Default::default(),
             nexus: None,
             integrity: None,
             disk: None,
@@ -329,7 +361,7 @@ mod tests {
         assert_eq!(mod_status(Some(&m(w, Some(1000), Some(1000))), Some(&ws(2000, true)), 500).kind, StatusKind::Ok);
         // Stale manifest: the pack on disk was written after the latest version came out.
         let stale = ModEntry { mtime: 1600, ..m(w, Some(1000), Some(1500)) };
-        assert_eq!(mod_status(Some(&stale), None, 500).kind, StatusKind::Ok);
+        assert_eq!(mod_status(Some(&stale), None, 500).kind, StatusKind::Unknown);
         assert_eq!(mod_status(Some(&m(w, Some(400), Some(400))), None, 500).kind, StatusKind::Old);
         assert_eq!(mod_status(Some(&m(w, Some(400), Some(400))), None, 0).kind, StatusKind::Ok);
         assert_eq!(mod_status(Some(&m(w, None, None)), None, 500).kind, StatusKind::Unknown);
@@ -353,6 +385,19 @@ mod tests {
         let mut api = std::collections::HashMap::new();
         api.insert("1".to_string(), WorkshopItem { id: "1".into(), ..Default::default() });
         assert_eq!(stale_workshop_ids(&[cut], &api), vec!["1".to_string()]);
+    }
+
+    #[test]
+    fn matching_ids_only_cover_the_local_release() {
+        let mut item = m(ModSource::Workshop, Some(100), Some(200));
+        item.workshop_evidence.manifest = Some(7);
+        item.workshop_evidence.latest_manifest = Some(7);
+        assert_eq!(workshop_update(&item, None).1, WorkshopUpdate::PossiblyStale);
+        assert_eq!(workshop_update(&item, Some(&ws(300, false))).1, WorkshopUpdate::Pending);
+        item.mtime = 300;
+        assert_eq!(workshop_update(&item, Some(&ws(300, false))).1, WorkshopUpdate::PossiblyStale);
+        item.mtime = 0;
+        assert_eq!(workshop_update(&item, Some(&ws(300, false))).1, WorkshopUpdate::Unknown);
     }
 
     #[test]

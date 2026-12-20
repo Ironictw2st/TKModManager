@@ -14,6 +14,7 @@ status-not-installed = Not installed
 status-local-data = Local pack in data/: no Workshop version to compare
 status-local-folder = Pack from an extra folder: no Workshop version to compare
 status-pending-text = Update pending: Steam has the { $latest } version, { $installed } is installed. Use "Force update from Steam" to download it now.
+status-unverified = Steam metadata is incomplete or conflicts with the local pack. Check the mod report before forcing an update.
 status-no-info = No update information yet (Steam has not reported this item)
 status-old-text = Last updated { $updated }, before the current game build ({ $cutoff }). It may still work fine.
 status-ok-text = Up to date (updated { $updated })

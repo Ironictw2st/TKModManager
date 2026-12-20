@@ -6,6 +6,7 @@
 //! list file the game is given, and every other pack that is installed but not enabled.
 
 use crate::context::AppContext;
+use crate::status::{workshop_update, WorkshopUpdate};
 use crate::fmt::{format_bytes, ymd};
 use crate::packs::{ModEntry, ModSource, PackType};
 use crate::profiles::Profile;
@@ -20,6 +21,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Everything the report is rendered from (gathered by `collect`, kept separate for tests).
 pub struct ReportData<'a> {
     pub now: u64,
+    pub steam_states: HashMap<u64, crate::steam_ugc::ItemState>,
+    pub hashes: HashMap<String, String>,
     pub profile: &'a Profile,
     pub scan: &'a [ModEntry],
     /// Steam's details per Workshop id. An id missing here means Steam returned nothing for it.
@@ -36,9 +39,6 @@ pub struct ReportData<'a> {
     /// Extra sections read from this PC (crash files, Windows error events, log ends), as
     /// (heading, body). Appended as they are.
     pub extras: Vec<(String, String)>,
-    /// What the Steam client says about Workshop items with a damaged or unfinished download
-    /// (`steam_ugc::ItemState::describe`), by id. Only asked for those items.
-    pub steam_state: HashMap<String, String>,
 }
 
 /// "2026-09-19 21:04 UTC"; "unknown" for 0.
@@ -83,15 +83,34 @@ fn title_of(m: &ModEntry, ws: &HashMap<String, WorkshopItem>) -> String {
         .unwrap_or_default()
 }
 
-/// Newest version date the manager knows of for a Workshop item: Steam's API, else Steam's own
-/// download manifest.
-fn ws_latest(m: &ModEntry, ws: &HashMap<String, WorkshopItem>) -> u64 {
-    let api = m.workshop_id.as_ref().and_then(|id| ws.get(id)).filter(|w| !w.from_launcher_cache).map(|w| w.time_updated).unwrap_or(0);
-    api.max(m.latest_updated.unwrap_or(0))
+fn ws_status(m: &ModEntry, d: &ReportData) -> (Option<u64>, WorkshopUpdate, bool) {
+    let id = m.workshop_id.as_ref();
+    let (latest, inferred) = workshop_update(m, id.and_then(|id| d.workshop.get(id)));
+    let live = id.and_then(|id| d.steam_states.get(&id.parse::<u64>().ok()?)).and_then(|st| st.pending_update());
+    (latest, reconcile_update(inferred, live), live == Some(true))
 }
 
-fn ws_pending(m: &ModEntry, ws: &HashMap<String, WorkshopItem>) -> bool {
-    m.source == ModSource::Workshop && m.installed_updated.map(|i| ws_latest(m, ws) > i).unwrap_or(false)
+fn reconcile_update(inferred: WorkshopUpdate, live: Option<bool>) -> WorkshopUpdate {
+    match live {
+        Some(true) => WorkshopUpdate::Pending,
+        Some(false) if inferred == WorkshopUpdate::Pending => WorkshopUpdate::PossiblyStale,
+        _ => inferred,
+    }
+}
+
+fn manifest_line(out: &mut String, m: &ModEntry, d: &ReportData) {
+    let state = m.workshop_id.as_ref().and_then(|id| d.steam_states.get(&id.parse::<u64>().ok()?))
+        .map(|st| st.describe()).unwrap_or_else(|| "unknown".into());
+    let _ = writeln!(out, "     Steam says: {state}");
+    let e = m.workshop_evidence;
+    let id = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_else(|| "unknown".into());
+    let comparison = match (e.manifest, e.latest_manifest) {
+        (Some(a), Some(b)) if a == b => "match",
+        (Some(_), Some(_)) => "differ",
+        _ => "unknown",
+    };
+    let _ = writeln!(out, "     Steam manifest IDs (local): installed {}, latest {} ({comparison})",
+        id(e.manifest), id(e.latest_manifest));
 }
 
 /// Steam's public API returned nothing for the id although we asked it just now: the item is
@@ -149,20 +168,19 @@ fn pack_block(out: &mut String, n: usize, m: &ModEntry, d: &ReportData) {
             let id = m.workshop_id.clone().unwrap_or_default();
             let _ = writeln!(out, "     Source:   Steam Workshop {id}  https://steamcommunity.com/sharedfiles/filedetails/?id={id}");
             let installed = m.installed_updated.unwrap_or(0);
-            let latest = ws_latest(m, d.workshop);
+            let (latest, update, confirmed) = ws_status(m, d);
             let health = health_line(m);
-            let state = if let Some((h, _)) = &health {
-                h.as_str()
-            } else if ws_pending(m, d.workshop) {
-                "UPDATE PENDING: Steam has a newer version than the one installed"
-            } else if ws_gone(m, d) {
-                "not publicly listed on Steam (unlisted, private or removed)"
-            } else if installed == 0 {
-                "installed version unknown"
-            } else {
-                "up to date"
-            };
-            let _ = writeln!(out, "     Version:  installed {} · newest on Steam {} · {state}", when(installed), if latest == 0 { "unknown".into() } else { when(latest) });
+            let state = health.as_ref().map(|(msg, _)| msg.as_str()).unwrap_or_else(|| match update {
+                WorkshopUpdate::Pending if confirmed =>
+                    "UPDATE PENDING (Steam client reports an update or download)",
+                WorkshopUpdate::Pending => "LIKELY UPDATE PENDING (inferred from dates)",
+                WorkshopUpdate::PossiblyStale => "POSSIBLY STALE STEAM METADATA (verify file hash)",
+                WorkshopUpdate::Unknown => "version unverified",
+                WorkshopUpdate::Current if ws_gone(m, d) => "not publicly listed on Steam (unlisted, private or removed)",
+                WorkshopUpdate::Current => "up to date",
+            });
+            let _ = writeln!(out, "     Version:  installed {} · newest on Steam {} · {state}", when(installed), when(latest.unwrap_or(0)));
+            manifest_line(out, m, d);
         }
         ModSource::Nexus => {
             if let Some(nx) = &m.nexus {
@@ -185,9 +203,9 @@ fn pack_block(out: &mut String, n: usize, m: &ModEntry, d: &ReportData) {
             let _ = writeln!(out, "     Source:   extra folder {}", m.dir);
         }
     }
-    let _ = writeln!(out, "     File:     {} · modified {} · {}", format_bytes(m.size), when(m.mtime), type_name(m.pack_type));
-    if let Some(state) = m.workshop_id.as_ref().and_then(|id| d.steam_state.get(id)) {
-        let _ = writeln!(out, "     Steam says: {state}");
+    let _ = writeln!(out, "     File:     {} ({} bytes) · modified {} · {}", format_bytes(m.size), m.size, when(m.mtime), type_name(m.pack_type));
+    if let Some(hash) = d.hashes.get(&m.key) {
+        let _ = writeln!(out, "     SHA-256 (cached): {hash}");
     }
     if let Some(disk) = m.disk.as_ref().filter(|_| health_line(m).is_some()) {
         let rec = disk.recorded_bytes.map(format_bytes).unwrap_or_else(|| "unknown".into());
@@ -223,6 +241,12 @@ pub fn render(d: &ReportData) -> String {
     );
     let _ = writeln!(out, "Game folder:      {}", d.game.game_root.clone().unwrap_or_else(|| "not found".into()));
     let _ = writeln!(out, "Workshop folder:  {}", d.game.workshop_dir.clone().unwrap_or_else(|| "none".into()));
+    if let Some(e) = d.scan.iter().filter(|m| m.source == ModSource::Workshop)
+        .map(|m| m.workshop_evidence).max_by_key(|e| e.needs_download.is_some() || e.needs_update.is_some()) {
+        let flag = |v| match v { Some(true) => "yes", Some(false) => "no", None => "unknown" };
+        let _ = writeln!(out, "Steam Workshop (game-wide, local manifest): NeedsDownload={}, NeedsUpdate={}.",
+            flag(e.needs_download), flag(e.needs_update));
+    }
     let _ = writeln!(out, "Profile:          {}", d.profile.name);
     let _ = writeln!(
         out,
@@ -260,13 +284,20 @@ pub fn render(d: &ReportData) -> String {
         if let Some((h, blocks)) = health_line(m) {
             let what = if blocks { "TK Mod Manager will not start the game with it; use Repair download." } else { "Use Repair download before playing." };
             notes.push(format!("{}: {h}. {what}", m.file));
-        } else if ws_pending(m, d.workshop) {
-            notes.push(format!(
-                "{}: OUT OF DATE: installed version from {}, newest on Steam from {} (let Steam finish downloading, or use Force update).",
-                m.file,
-                when(m.installed_updated.unwrap_or(0)),
-                when(ws_latest(m, d.workshop))
-            ));
+        } else if m.source == ModSource::Workshop {
+            match ws_status(m, d) {
+                (_, WorkshopUpdate::Pending, true) => notes.push(format!(
+                    "{}: UPDATE PENDING according to the Steam client. Check Steam Downloads.", m.file
+                )),
+                (Some(latest), WorkshopUpdate::Pending, false) => notes.push(format!(
+                    "{}: LIKELY UPDATE PENDING: installed version from {}, newest on Steam from {} (let Steam finish downloading, or use Force update).",
+                    m.file, when(m.installed_updated.unwrap_or(0)), when(latest)
+                )),
+                (_, WorkshopUpdate::PossiblyStale, _) => notes.push(format!(
+                    "{}: Steam metadata may be stale. Compare the pack SHA-256 with a known current copy before forcing an update.", m.file
+                )),
+                _ => {}
+            }
         }
         if ws_gone(m, d) {
             notes.push(format!(
@@ -357,7 +388,10 @@ pub fn render(d: &ReportData) -> String {
         let title = title_of(m, d.workshop);
         let title = if title.is_empty() { String::new() } else { format!(" · {title}") };
         let movie = if m.pack_type == PackType::Movie { " · movie" } else { "" };
-        let _ = writeln!(out, "- {}{title} · {from} · {} · modified {}{movie}", m.file, format_bytes(m.size), when(m.mtime));
+        let _ = writeln!(out, "- {}{title} · {from} · {} ({} bytes) · modified {}{movie}", m.file, format_bytes(m.size), m.size, when(m.mtime));
+        if m.source == ModSource::Workshop {
+            manifest_line(&mut out, m, d);
+        }
     }
     for (head, body) in &d.extras {
         let _ = writeln!(out);
@@ -673,21 +707,18 @@ fn build_with(ctx: &AppContext, profile: &Profile, launches: &[history::LaunchRe
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let extras = extras(ctx, &game, cc, se_crash);
     let coop = game.game_root.as_deref().and_then(|r| crate::coop::detect(std::path::Path::new(r))).map(|c| c.summary());
-    // Ask the Steam client about damaged downloads only: the helper briefly counts as the game
-    // running, which is not worth it for a healthy list.
-    let damaged: Vec<u64> = ops::enabled_packs(profile, &scan)
-        .iter()
-        .filter(|m| crate::pack_health::verdict(m).is_some())
-        .filter_map(|m| m.workshop_id.as_ref()?.parse().ok())
-        .collect();
-    let steam_state = if damaged.is_empty() || game.store != paths::GameStore::Steam || crate::steam_ugc::dll_path().is_none() || crate::steam_ugc::steam_app_running() == Some(true) {
+    let item_ids: Vec<u64> = ids.iter().filter_map(|id| id.parse().ok()).collect();
+    let steam_states = if item_ids.is_empty() || game.store != paths::GameStore::Steam || crate::steam_ugc::dll_path().is_none() || crate::steam_ugc::steam_app_running() == Some(true) {
         HashMap::new()
     } else {
-        crate::steam_ugc::inspect_items(&damaged)
-            .map(|m| m.into_iter().map(|(id, st)| (id.to_string(), st.describe())).collect())
-            .unwrap_or_else(|e| damaged.iter().map(|id| (id.to_string(), format!("could not ask Steam ({e})"))).collect())
+        crate::steam_ugc::inspect_items(&item_ids).unwrap_or_default()
     };
-    render(&ReportData { now, profile, scan: &scan, workshop: &ws, workshop_live: live, se: &se, game: &game, dll, coop, launches, extras, steam_state })
+    render(&ReportData {
+        steam_states,
+        hashes: crate::hash::cached_hashes(&scan),
+        now, profile, scan: &scan, workshop: &ws, workshop_live: live,
+        se: &se, game: &game, dll, coop, launches, extras,
+    })
 }
 
 /// Write the report to the Desktop (or the app folder when there is none) and return its path.
@@ -1001,6 +1032,7 @@ mod tests {
             preview_path: None,
             installed_updated: installed,
             latest_updated: latest,
+            workshop_evidence: Default::default(),
             nexus: None,
             integrity: None,
             disk: None,
@@ -1024,7 +1056,7 @@ mod tests {
 
     #[test]
     fn report_lists_order_sources_and_warnings() {
-        let scan = vec![
+        let mut scan = vec![
             pack("ws:1/core.pack", ModSource::Workshop, Some("1"), PackType::Mod, Some(100), Some(100)),
             pack("ws:2/old.pack", ModSource::Workshop, Some("2"), PackType::Mod, Some(100), Some(200)),
             pack("ws:3/gone.pack", ModSource::Workshop, Some("3"), PackType::Mod, Some(100), Some(300)),
@@ -1032,6 +1064,12 @@ mod tests {
             pack("data:local.pack", ModSource::Data, None, PackType::Mod, None, None),
             pack("data:spare.pack", ModSource::Data, None, PackType::Mod, None, None),
         ];
+        scan[1].mtime = 110;
+        scan[2].mtime = 110;
+        scan[0].installed_updated = Some(90);
+        scan[0].workshop_evidence = crate::steam_acf::WorkshopEvidence {
+            manifest: Some(123), latest_manifest: Some(456), needs_download: Some(true), needs_update: Some(false),
+        };
         let e = |k: &str| ProfileEntry { key: k.into(), enabled: true, label: None, collapsed: false };
         let profile = Profile {
             name: "Test".into(),
@@ -1045,15 +1083,25 @@ mod tests {
             [("1", "Core Mod", 100), ("2", "Old Mod", 200), ("4", "Audio", 100)].into_iter().map(|(i, t, u)| (i.to_string(), item(i, t, u))).collect();
         let game = paths::GamePaths::default();
         let se = HashMap::new();
-        let text = render(&ReportData { now: 1_758_000_000, profile: &profile, scan: &scan, workshop: &ws, workshop_live: Ok(()), se: &se, game: &game, dll: None, coop: None, launches: &[], extras: vec![], steam_state: HashMap::new() });
+        let text = render(&ReportData { steam_states: HashMap::from([(4, crate::steam_ugc::ItemState { state: 37, ..Default::default() })]), hashes: HashMap::from([("ws:1/core.pack".into(), "abc123".into())]), now: 1_758_000_000, profile: &profile, scan: &scan, workshop: &ws, workshop_live: Ok(()), se: &se, game: &game, dll: None, coop: None, launches: &[], extras: vec![] });
 
         let pos = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?} in\n{text}"));
         assert!(pos("  1. core.pack") < pos("  2. old.pack"));
         assert!(text.contains("Title:    Core Mod"));
         assert!(text.contains("https://steamcommunity.com/sharedfiles/filedetails/?id=1"));
-        assert!(text.contains("old.pack: OUT OF DATE"));
+        assert!(text.contains("old.pack: LIKELY UPDATE PENDING"));
+        assert!(text.contains("core.pack: Steam metadata may be stale"));
+        assert!(!text.contains("core.pack: LIKELY UPDATE PENDING"));
+        assert!(text.contains("POSSIBLY STALE STEAM METADATA"));
+        assert!(text.contains("audio.pack: UPDATE PENDING according to the Steam client"));
+        assert!(text.contains("download queued"));
+        assert!(text.contains("SHA-256 (cached): abc123"));
+        assert!(text.contains("Steam says: unknown"));
+        assert!(text.contains("installed 123, latest 456 (differ)"));
+        assert!(text.contains("NeedsDownload=yes, NeedsUpdate=no"));
+        assert!(text.contains("(2048 bytes) · modified"));
         assert!(text.contains("gone.pack: Workshop item 3 is not publicly listed"));
-        assert!(text.contains("gone.pack: OUT OF DATE: installed version from 1970-01-01 00:01 UTC, newest on Steam from 1970-01-01 00:05 UTC"));
+        assert!(text.contains("gone.pack: LIKELY UPDATE PENDING: installed version from 1970-01-01 00:01 UTC, newest on Steam from 1970-01-01 00:05 UTC"));
         assert!(text.contains("audio.pack: movie pack"));
         assert!(text.contains("ws:9/missing.pack: enabled in the profile but not installed"));
         assert!(text.contains("game data folder (copied in by hand"));
@@ -1076,14 +1124,22 @@ mod tests {
         let e = |k: &str| ProfileEntry { key: k.into(), enabled: true, label: None, collapsed: false };
         let profile = Profile { name: "P".into(), entries: vec![e("ws:2884494238/ci.pack"), e("ws:3012008202/rt.pack")], dll: false, skip_intro: false, last_played: None, se_config: None };
         let (ws, se, game) = (HashMap::new(), HashMap::new(), paths::GamePaths::default());
-        let steam_state: HashMap<String, String> = [("2884494238".to_string(), "subscribed, installed, NEEDS UPDATE".to_string())].into();
-        let text = render(&ReportData { now: 0, profile: &profile, scan: &scan, workshop: &ws, workshop_live: Ok(()), se: &se, game: &game, dll: None, coop: None, launches: &[], extras: vec![], steam_state });
+        let steam_states = HashMap::from([(2884494238, crate::steam_ugc::ItemState { state: 13, ..Default::default() })]);
+        let text = render(&ReportData { now: 0, profile: &profile, scan: &scan, workshop: &ws, workshop_live: Ok(()), se: &se, game: &game, dll: None, coop: None, launches: &[], extras: vec![], steam_states, hashes: HashMap::new() });
         assert!(text.contains("     Steam says: subscribed, installed, NEEDS UPDATE"), "{text}");
         assert!(text.contains("ci.pack: PARTIAL DOWNLOAD: 1.5 GB of 4.0 GB is on disk; the pack is cut off and the game crashes loading it. TK Mod Manager will not start the game with it"), "{text}");
         assert!(text.contains("rt.pack: UNFINISHED DOWNLOAD: 128 MB in the item folder, Steam's record of the installed version is 4.0 GB. Use Repair download"), "{text}");
         assert!(text.contains("Steam:    item folder 1.5 GB · Steam's record 3.0 GB · download folder 0 B · manifest says an update is pending"), "{text}");
         // The damaged state replaces the plain "out of date" line.
-        assert!(!text.contains("ci.pack: OUT OF DATE"));
+        assert!(!text.contains("ci.pack: LIKELY UPDATE PENDING"));
+    }
+
+    #[test]
+    fn client_disagreement_downgrades_date_warning() {
+        use WorkshopUpdate::*;
+        assert_eq!(reconcile_update(Pending, Some(false)), PossiblyStale);
+        assert_eq!(reconcile_update(Pending, None), Pending);
+        assert_eq!(reconcile_update(PossiblyStale, Some(true)), Pending);
     }
 
     #[test]
@@ -1098,7 +1154,7 @@ mod tests {
             se_config: None,
         };
         let (ws, se, game) = (HashMap::new(), HashMap::new(), paths::GamePaths::default());
-        let text = render(&ReportData { now: 0, profile: &profile, scan: &scan, workshop: &ws, workshop_live: Err("offline".into()), se: &se, game: &game, dll: None, coop: None, launches: &[], extras: vec![], steam_state: HashMap::new() });
+        let text = render(&ReportData { steam_states: HashMap::new(), hashes: HashMap::new(), now: 0, profile: &profile, scan: &scan, workshop: &ws, workshop_live: Err("offline".into()), se: &se, game: &game, dll: None, coop: None, launches: &[], extras: vec![] });
         assert!(!text.contains("not publicly listed"));
         assert!(text.contains("Steam could not be asked: offline"));
     }

@@ -87,6 +87,8 @@ pub struct ModEntry {
     pub installed_updated: Option<u64>,
     /// Workshop only: the newest version Steam knows of (same manifest).
     pub latest_updated: Option<u64>,
+    #[serde(skip)]
+    pub workshop_evidence: crate::steam_acf::WorkshopEvidence,
     /// Nexus only: which installed file this is and what else is installed.
     pub nexus: Option<crate::nexus::NexusRef>,
     /// Workshop only: the pack is cut off or not a pack (see `pack_health`).
@@ -176,6 +178,7 @@ pub fn scan(data_dir: Option<&Path>, workshop_dir: Option<&Path>, extra_dirs: &[
                         if let Some(a) = acf.get(&id) {
                             entry.installed_updated = a.installed;
                             entry.latest_updated = a.latest;
+                            entry.workshop_evidence = a.evidence;
                         }
                         if entry.integrity.is_none() {
                             entry.integrity = crate::pack_health::check_pack_cached(&p, entry.size, entry.mtime);
@@ -227,6 +230,7 @@ fn damaged_entry(path: &Path, id: &str) -> Option<ModEntry> {
         preview_path: None,
         installed_updated: None,
         latest_updated: None,
+        workshop_evidence: Default::default(),
         nexus: None,
         integrity,
         disk: None,
@@ -263,6 +267,7 @@ pub(crate) fn entry_for(path: &Path, source: ModSource, workshop_id: Option<&str
         preview_path: preview,
         installed_updated: None,
         latest_updated: None,
+        workshop_evidence: Default::default(),
         nexus: None,
         integrity: None,
         disk: None,
@@ -288,6 +293,7 @@ pub(crate) mod tests {
             preview_path: None,
             installed_updated: None,
             latest_updated: None,
+            workshop_evidence: Default::default(),
             nexus: None,
             integrity: None,
             disk: None,

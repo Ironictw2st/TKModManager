@@ -271,6 +271,7 @@ mod tests {
             preview_path: None,
             installed_updated: None,
             latest_updated: None,
+            workshop_evidence: Default::default(),
             nexus: None,
             integrity: None,
             disk: None,

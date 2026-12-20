@@ -4,6 +4,20 @@ The section for a tagged version becomes that release's notes, shown in the app'
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-20
+
+### Fixed
+- **Workshop update warnings.** The mod list and report now check the pack date and Steam
+  manifest IDs before recommending an update. Conflicting records are marked for verification.
+  Damaged and unfinished downloads still take priority.
+
+### Added
+- **More detail in mod reports.** Reports show exact pack sizes, modification dates, installed
+  and latest manifest IDs, and cached SHA-256 hashes when available. The report asks Steam
+  which items need an update or are queued or downloading. This can briefly show the game as
+  running. If the game is already open or Steam is unavailable, the report uses local evidence
+  and labels inferred updates as likely.
+
 ## [0.7.1] - 2026-11-29
 
 ### Fixed

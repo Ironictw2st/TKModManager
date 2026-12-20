@@ -44,6 +44,15 @@ fn cache_path() -> PathBuf {
     paths::app_data_dir().join("hash.cache.json")
 }
 
+/// Reuse only hashes that still match the scan. Reports must not read gigabytes of packs.
+pub(crate) fn cached_hashes(scan: &[crate::packs::ModEntry]) -> HashMap<String, String> {
+    let mut cache: CacheDoc = json_store::load(&cache_path()).unwrap_or_default();
+    scan.iter().filter_map(|m| {
+        let c = cache.files.remove(&m.path)?;
+        (c.size == m.size && c.mtime == m.mtime && m.mtime != 0).then(|| (m.key.clone(), c.sha256))
+    }).collect()
+}
+
 /// Stream a file through sha256, calling `on_chunk(bytes)` as it goes.
 pub fn sha256_file(path: &Path, mut on_chunk: impl FnMut(u64)) -> Result<String, String> {
     let mut f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;

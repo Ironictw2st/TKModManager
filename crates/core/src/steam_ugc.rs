@@ -70,6 +70,16 @@ pub struct ItemState {
 }
 
 impl ItemState {
+    pub fn pending_update(&self) -> Option<bool> {
+        if self.busy() || self.needs_update() {
+            Some(true)
+        } else if self.state & STATE_INSTALLED != 0 {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
     pub fn subscribed(&self) -> bool {
         self.state & STATE_SUBSCRIBED != 0
     }
