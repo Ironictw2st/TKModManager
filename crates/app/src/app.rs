@@ -670,8 +670,17 @@ impl App {
         let ids = self.enabled_workshop_ids();
         if let Some(dir) = self.ctx.game_paths().workshop_dir.filter(|_| !ids.is_empty()) {
             let acf = tkmm_core::steam_acf::workshop_items(std::path::Path::new(&dir));
-            let pending: Vec<_> = ids.iter().filter(|id| acf.get(*id).is_some_and(|a| a.evidence.mismatch()))
-                .map(|id| self.st.borrow().workshop.get(id).map(|w| w.title.clone()).unwrap_or_else(|| id.clone())).collect();
+            let st = self.st.borrow();
+            // Steam's record names another version, or the files on disk cannot be the published one.
+            let older = |id: &String| {
+                let Some(w) = st.workshop.get(id) else { return false };
+                let have = tkmm_core::pack_health::folder_bytes(&std::path::Path::new(&dir).join(id));
+                let written = st.mods.iter().filter(|m| m.workshop_id.as_ref() == Some(id)).map(|m| m.mtime).max().unwrap_or(0);
+                w.size_rules_out(have, acf.get(id).and_then(|a| a.installed), written)
+            };
+            let pending: Vec<_> = ids.iter().filter(|id| acf.get(*id).is_some_and(|a| a.evidence.mismatch()) || older(id))
+                .map(|id| st.workshop.get(id).map(|w| w.title.clone()).unwrap_or_else(|| id.clone())).collect();
+            drop(st);
             if !pending.is_empty() && !crate::dialogs::confirm(&self.window, &t!("jobs-steam-update-title"),
                 &t!("jobs-steam-update-incomplete", items = pending.join("\n"))) {
                 self.set_launch_message("idle", "");

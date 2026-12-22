@@ -249,9 +249,14 @@ impl App {
         self.steam_results.borrow_mut().clear();
         self.set_task(&t!("jobs-steam-updating", count = ids.len()));
         let workshop = self.ctx.game_paths().workshop_dir.map(std::path::PathBuf::from);
+        let cached = self.st.borrow().workshop.clone();
         self.bus.spawn(move |bus| {
             let b = bus.clone();
-            let r = steam_ugc::spawn_helper(&ids, workshop.as_deref(), &mut |e| b.send(UiEvent::SteamDl(e)));
+            // Fresh sizes and dates to check the result against (the cache can be hours old).
+            let keys: Vec<String> = ids.iter().map(u64::to_string).collect();
+            let published = tkmm_core::workshop::workshop_latest(&keys).unwrap_or(cached);
+            let expected = steam_ugc::Expected { workshop_dir: workshop.as_deref(), published: &published };
+            let r = steam_ugc::spawn_helper(&ids, &expected, &mut |e| b.send(UiEvent::SteamDl(e)));
             Some(UiEvent::SteamDlDone(r))
         });
     }

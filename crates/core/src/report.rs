@@ -1056,6 +1056,7 @@ mod tests {
             required_items: vec![],
             fetched_at: 1,
             from_launcher_cache: false,
+            ..Default::default()
         }
     }
 

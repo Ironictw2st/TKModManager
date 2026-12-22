@@ -4,6 +4,20 @@ The section for a tagged version becomes that release's notes, shown in the app'
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-22
+
+### Fixed
+- **Catch Workshop rollbacks on unlisted mods.** Steam's public API says nothing about unlisted
+  Workshop items, and Steam can install an older version of an item and rewrite all of its own
+  records to match it. Such a mod looked up to date even after Force Update. The manager now
+  reads the size and update time of unlisted items from their Workshop page, and compares the
+  size of the files on disk with the published version for every Workshop mod. A mismatch shows
+  as an update pending and is updated before launch.
+- **Force Update fixes rollbacks.** When Steam finishes but the files on disk are still not the
+  published version, the manager unsubscribes and subscribes to the item again so Steam
+  downloads it from scratch, then checks again. If Steam still installs the old version, it
+  says so instead of reporting success.
+
 ## [0.7.3] - 2026-12-20
 
 ### Fixed

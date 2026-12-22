@@ -118,6 +118,14 @@ pub fn mod_status(m: Option<&ModEntry>, ws: Option<&WorkshopItem>, cutoff: u64) 
     if state == WorkshopUpdate::ManifestMismatch {
         return ModStatus { kind: StatusKind::Pending, text: t!("status-manifest-mismatch"), latest, installed };
     }
+    // The files on disk cannot be the published version, whatever Steam's records say (Steam
+    // can install an older snapshot and rewrite its dates and manifest IDs to match it).
+    if let (Some(w), Some(d)) = (ws, m.disk.as_ref()) {
+        if w.size_rules_out(d.folder_bytes, m.installed_updated, m.mtime) {
+            let text = t!("status-content-differs", have = crate::fmt::format_bytes(d.folder_bytes), published = crate::fmt::format_bytes(w.file_size));
+            return ModStatus { kind: StatusKind::Pending, text, latest, installed };
+        }
+    }
     if let (WorkshopUpdate::Pending, Some(l), Some(i)) = (state, latest, installed) {
         return ModStatus {
             kind: StatusKind::Pending,
@@ -356,6 +364,30 @@ mod tests {
             integrity: None,
             disk: None,
         }
+    }
+
+    /// The player's report from 22 Dec: an unlisted item (no Web API data), Steam's records all
+    /// rewritten to its April 2024 snapshot (dates and manifest IDs agree), a fresh file date.
+    #[test]
+    fn rollback_with_agreeing_records_is_caught_by_size() {
+        let mut item = m(ModSource::Workshop, Some(1_713_379_153), Some(1_713_379_153));
+        item.mtime = 1_797_800_000;
+        item.workshop_evidence.manifest = Some(5_544_327_964_684_447_597);
+        item.workshop_evidence.latest_manifest = Some(5_544_327_964_684_447_597);
+        item.disk = Some(crate::pack_health::ItemDisk { folder_bytes: 1_662_851_754, recorded_bytes: Some(1_662_851_754), ..Default::default() });
+        // Without the page's size this looked current (the bug).
+        assert_ne!(mod_status(Some(&item), None, 0).kind, StatusKind::Pending);
+        let page = WorkshopItem { id: "1".into(), time_updated: 1_797_799_260, file_size: 4_149_000_000, file_size_slack: 500_000, from_page: true, sized_at: 1_797_962_400, ..Default::default() };
+        let st = mod_status(Some(&item), Some(&page), 0);
+        assert_eq!(st.kind, StatusKind::Pending);
+        assert!(st.text.contains("older version"), "{}", st.text);
+        let map = std::collections::HashMap::from([("1".to_string(), page.clone())]);
+        assert_eq!(stale_workshop_ids([&item], &map), vec!["1"]);
+        // The right files: no size complaint.
+        item.disk.as_mut().unwrap().folder_bytes = 4_149_262_196;
+        item.installed_updated = Some(1_797_799_282);
+        item.latest_updated = Some(1_797_799_282);
+        assert_eq!(mod_status(Some(&item), Some(&page), 0).kind, StatusKind::Ok);
     }
 
     #[test]

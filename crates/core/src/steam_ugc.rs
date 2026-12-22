@@ -436,11 +436,35 @@ fn verified(before: Option<&crate::steam_acf::AcfItem>, after: Option<&crate::st
             && matches!((new.installed, old.latest), (Some(i), Some(l)) if i > l))
 }
 
-/// Forward progress immediately. Only confirm success after the helper exits and Steam
-/// has had a chance to flush the Workshop manifest.
-pub fn spawn_helper(ids: &[u64], workshop: Option<&Path>, on_event: &mut dyn FnMut(Event)) -> Result<(), String> {
-    let read = || workshop.map(crate::steam_acf::workshop_items).unwrap_or_default();
-    let before = read();
+/// What a finished download must look like: the published version's size and date
+/// (`workshop::WorkshopItem`, keyed by id) and where Steam keeps the items.
+pub struct Expected<'a> {
+    pub workshop_dir: Option<&'a Path>,
+    pub published: &'a std::collections::HashMap<String, crate::workshop::WorkshopItem>,
+}
+
+impl Expected<'_> {
+    fn acf(&self) -> std::collections::HashMap<String, crate::steam_acf::AcfItem> {
+        self.workshop_dir.map(crate::steam_acf::workshop_items).unwrap_or_default()
+    }
+
+    /// The installed files cannot be the published version: `(on disk, published)` bytes.
+    fn older_files(&self, id: &str, acf: &std::collections::HashMap<String, crate::steam_acf::AcfItem>) -> Option<(u64, u64)> {
+        let w = self.published.get(id)?;
+        let have = crate::pack_health::folder_bytes(&self.workshop_dir?.join(id));
+        // `published` was read just before the download, so the fresh files' date proves nothing.
+        w.size_rules_out(have, acf.get(id).and_then(|a| a.installed), 0).then_some((have, w.file_size))
+    }
+}
+
+/// Force update with checks. Progress is forwarded immediately; each item's `Finished` only
+/// after the helper exits and Steam has had a moment to write its Workshop record, and only
+/// as a success when Steam's record names the requested version and the files on disk have
+/// the published size. Steam can install an older snapshot of an item and rewrite its record
+/// to match it; such items are unsubscribed and subscribed again (Steam then downloads the
+/// item from scratch, which fixes it) and checked once more.
+pub fn spawn_helper(ids: &[u64], expected: &Expected, on_event: &mut dyn FnMut(Event)) -> Result<(), String> {
+    let before = expected.acf();
     let mut finished = Vec::new();
     spawn_helper_mode(ids, Mode::Download, DEFAULT_TIMEOUT, &mut |e| match e {
         Event::Finished { .. } => finished.push(e),
@@ -448,7 +472,7 @@ pub fn spawn_helper(ids: &[u64], workshop: Option<&Path>, on_event: &mut dyn FnM
     })?;
     let start = Instant::now();
     let after = loop {
-        let after = read();
+        let after = expected.acf();
         if start.elapsed() >= Duration::from_secs(5) || finished.iter().all(|e| {
             let Event::Finished { id, ok: true, .. } = e else { return true };
             let key = id.to_string();
@@ -458,14 +482,50 @@ pub fn spawn_helper(ids: &[u64], workshop: Option<&Path>, on_event: &mut dyn FnM
         }
         std::thread::sleep(Duration::from_millis(250));
     };
+    let mut older: Vec<u64> = Vec::new();
+    let mut done = Vec::new();
     for mut event in finished {
         if let Event::Finished { id, ok, message } = &mut event {
             let key = id.to_string();
+            if *ok && expected.older_files(&key, &after).is_some() {
+                older.push(*id);
+                continue;
+            }
             if *ok && !verified(before.get(&key), after.get(&key)) {
                 *ok = false;
                 *message = t!("steam-version-unverified");
             }
         }
+        done.push(event);
+    }
+    for event in done {
+        on_event(event);
+    }
+    if older.is_empty() {
+        return Ok(());
+    }
+    // Steam called an older snapshot current: start these over from scratch.
+    let mut again = Vec::new();
+    let r = spawn_helper_mode(&older, Mode::Resubscribe, DEFAULT_TIMEOUT, &mut |e| match e {
+        Event::Finished { .. } => again.push(e),
+        _ => on_event(e),
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    let acf = expected.acf();
+    for id in &older {
+        let key = id.to_string();
+        let event = match again.iter().find(|e| matches!(e, Event::Finished { id: i, .. } if i == id)) {
+            Some(Event::Finished { ok: false, message, .. }) => Event::Finished { id: *id, ok: false, message: message.clone() },
+            _ => match expected.older_files(&key, &acf) {
+                Some((have, published)) => Event::Finished {
+                    id: *id,
+                    ok: false,
+                    message: t!("steam-older-version", have = crate::fmt::format_bytes(have), published = crate::fmt::format_bytes(published)),
+                },
+                None if r.is_ok() => Event::Finished { id: *id, ok: true, message: t!("steam-download-redone") },
+                None => Event::Finished { id: *id, ok: false, message: r.clone().err().unwrap_or_default() },
+            },
+        };
         on_event(event);
     }
     Ok(())

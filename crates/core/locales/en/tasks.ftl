@@ -297,4 +297,6 @@ repair-reset-text = Steam could not repair these downloads by itself:
     Your other mods and your saves are not touched. { $space }
 repair-reset-acf = Rename Steam's Workshop record (a backup, not deleted: { $acf } → { $backup }). Steam rebuilds it when it starts.
 repair-reset-space = Free space: { $free } (about { $need } needed).
+steam-older-version = Steam keeps installing an older version ({ $have } on disk, the Workshop version is { $published }). Unsubscribe from the item, check that its folder is gone, subscribe again and wait for the download.
+steam-download-redone = Steam had installed an older version; downloaded again from scratch
 steam-version-unverified = Steam finished, but the requested Workshop version could not be verified. Check Steam Downloads and retry before playing.
