@@ -48,3 +48,30 @@ dlls-install-updates = Install and updates
 dlls-card-installed = Installed · v{ $version }
 dlls-card-needs-repair = Needs a repair
 dlls-card-steam-only = Steam only
+# Second line of a card whose DLL would not work as this profile is set up.
+dlls-card-needs-attention = Needs attention
+
+## Three Kingdoms For All
+
+dlls-tkfa-name = Three Kingdoms For All
+dlls-tkfa-author = Based on Three Kingdoms Coop by Thom-Ernst
+dlls-tkfa-about = All players take their campaign turn at the same time, for 2 to 4 players. Everyone needs the same files, the same mods in the same order and the same script extender version.
+# $version = the DLL's version, $file = the pack's file name
+dlls-tkfa-status-on = v{ $version } starts with this profile ({ $file }).
+dlls-tkfa-status-off = Off for this profile. v{ $version } is installed ({ $file }).
+dlls-tkfa-status-none = Not installed. Put its pack and DLL together in the game's data folder.
+dlls-tkfa-use = Use Three Kingdoms For All with this profile
+dlls-tkfa-use-tip = Switches its pack on and moves it to the top of the mod list. The pack starts the DLL at the main menu.
+dlls-tkfa-folder = Show the DLL
+dlls-tkfa-log = Show the start log
+dlls-tkfa-log-tip = Written each time the game reaches the main menu. It says whether the DLL started.
+
+## Three Kingdoms For All: why it would not work
+
+tkfa-problem-dll-missing = Three Kingdoms For All's DLL is missing. It must be in the same folder as its pack; without it turns are not simultaneous.
+tkfa-problem-original = This is the original Three Kingdoms For All, which does not start from this manager. Use the Script Extender edition.
+tkfa-problem-several = More than one edition of Three Kingdoms For All is on. Keep only one.
+tkfa-problem-lobby-hidden = 190 Expanded's own lobby hides the one for 3 and 4 players. Use the 190 Expanded edition of Three Kingdoms For All and keep it above 190 Expanded in the mod list.
+# $files = pack file names, comma separated
+tkfa-problem-data-copies = The game's data folder has different copies of these Workshop mods, and the game loads those: { $files }. Move them out of the data folder, or you play with other files than your friends.
+tkfa-problem-coop = Three Kingdoms Coop is on too. The two change the same parts of the game; use only one of them.

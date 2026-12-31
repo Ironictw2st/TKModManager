@@ -244,6 +244,12 @@ impl State {
         coop::problems(self.coop.as_ref(), self.coop_pack_enabled(), self.coop_supported(), se_wanted)
     }
 
+    /// Three Kingdoms For All as the active profile would load it (None = not installed).
+    pub fn tkfa(&self) -> Option<tkmm_core::tkfa::Tkfa> {
+        let coop_active = self.coop.as_ref().is_some_and(|c| c.active());
+        tkmm_core::tkfa::detect(&self.active(), &self.mods, coop_active)
+    }
+
     pub fn cutoff(&self, settings_cutoff: Option<u64>) -> u64 {
         settings_cutoff.or_else(|| self.dll.as_ref().and_then(|d| d.game_fingerprint).map(|f| f.timestamp as u64)).unwrap_or(0)
     }

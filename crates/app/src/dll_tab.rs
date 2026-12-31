@@ -4,14 +4,15 @@
 //!   and its features.
 //! - Three Kingdoms Coop: Thom-Ernst's multiplayer DLL, installed by its own Setup (the Coop box
 //!   Settings used to hold).
+//! - Three Kingdoms For All: simultaneous turns. Its pack loads its DLL, so the switch is the pack.
 
 use crate::app::{App, DIRTY_DETAILS, DIRTY_LAUNCH, DIRTY_LIST};
 use crate::details::{bold, colored, label};
 use crate::icons;
 use crate::se_settings::Features;
-use qt_core::{qs, QBox, SlotOfBool, SlotOfInt};
+use qt_core::{qs, QBox, SlotNoArgs, SlotOfBool, SlotOfInt};
 use qt_gui::QBrush;
-use qt_widgets::{QCheckBox, QGroupBox, QLabel, QListWidget, QListWidgetItem, QScrollArea, QSplitter, QStackedWidget, QVBoxLayout, QWidget};
+use qt_widgets::{QCheckBox, QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSplitter, QStackedWidget, QVBoxLayout, QWidget};
 use std::rc::Rc;
 
 /// Card lists: roomy rows, and a quiet selection (the Windows accent can be red, which reads as
@@ -24,6 +25,7 @@ pub const CARD_STYLE: &str = "QListWidget::item { padding: 8px 6px; } \
 pub enum Card {
     ScriptExtender = 0,
     Coop = 1,
+    ForAll = 2,
 }
 
 pub struct DllTabUi {
@@ -32,6 +34,10 @@ pub struct DllTabUi {
     pages: QBox<QStackedWidget>,
     status: QBox<QLabel>,
     use_se: QBox<QCheckBox>,
+    tkfa_status: QBox<QLabel>,
+    use_tkfa: QBox<QCheckBox>,
+    tkfa_folder: QBox<QPushButton>,
+    tkfa_log: QBox<QPushButton>,
     pub features: Rc<Features>,
 }
 
@@ -69,7 +75,7 @@ impl DllTabUi {
             cards.set_maximum_width(300);
             cards.set_style_sheet(&qs(CARD_STYLE));
             root.add_widget(&cards);
-            for name in [t!("dlls-se-name"), t!("dlls-coop-name")] {
+            for name in [t!("dlls-se-name"), t!("dlls-coop-name"), t!("dlls-tkfa-name")] {
                 cards.add_item_q_list_widget_item(QListWidgetItem::from_q_string(&qs(name)).into_ptr());
             }
             let pages = QStackedWidget::new_0a();
@@ -96,6 +102,23 @@ impl DllTabUi {
             v.add_widget(coop);
             v.add_stretch_1a(1);
 
+            // Three Kingdoms For All.
+            let v = card_page(&pages, &t!("dlls-tkfa-name"), &t!("dlls-tkfa-author"), &t!("dlls-tkfa-about"));
+            let tkfa_status = label("");
+            v.add_widget(&tkfa_status);
+            let use_tkfa = QCheckBox::from_q_string(&qs(t!("dlls-tkfa-use")));
+            use_tkfa.set_tool_tip(&qs(t!("dlls-tkfa-use-tip")));
+            v.add_widget(&use_tkfa);
+            let row = QHBoxLayout::new_0a();
+            let tkfa_folder = QPushButton::from_q_string(&qs(t!("dlls-tkfa-folder")));
+            let tkfa_log = QPushButton::from_q_string(&qs(t!("dlls-tkfa-log")));
+            tkfa_log.set_tool_tip(&qs(t!("dlls-tkfa-log-tip")));
+            row.add_widget(&tkfa_folder);
+            row.add_widget(&tkfa_log);
+            row.add_stretch_1a(1);
+            v.add_layout_1a(&row);
+            v.add_stretch_1a(1);
+
             cards.set_current_row_1a(0);
             let pp = pages.as_ptr();
             cards.current_row_changed().connect(&SlotOfInt::new(&root, move |i| {
@@ -103,7 +126,7 @@ impl DllTabUi {
                     pp.set_current_index(i)
                 }
             }));
-            DllTabUi { root, cards, pages, status, use_se, features }
+            DllTabUi { root, cards, pages, status, use_se, tkfa_status, use_tkfa, tkfa_folder, tkfa_log, features }
         }
     }
 
@@ -120,6 +143,31 @@ impl DllTabUi {
             }
             this.st.borrow_mut().update_active(|p| p.dll = on);
             this.mark(DIRTY_LAUNCH | DIRTY_LIST | DIRTY_DETAILS);
+        }));
+        let this = app.clone();
+        self.use_tkfa.clicked().connect(&SlotOfBool::new(&app.window, move |on| {
+            if this.suppress.get() {
+                return;
+            }
+            let mut st = this.st.borrow_mut();
+            if let Some(t) = st.tkfa() {
+                let mods = st.mods.clone();
+                st.update_active(|p| tkmm_core::tkfa::set_enabled(&mut p.entries, &t.key, on, &mods));
+            }
+            drop(st);
+            this.mark(DIRTY_LAUNCH | DIRTY_LIST | DIRTY_DETAILS);
+        }));
+        let this = app.clone();
+        self.tkfa_folder.clicked().connect(&SlotNoArgs::new(&app.window, move || {
+            if let Some(t) = this.st.borrow().tkfa() {
+                crate::details::reveal(&if t.dll_present { t.dll.to_string_lossy().replace('/', "\\") } else { t.pack_path });
+            }
+        }));
+        let this = app.clone();
+        self.tkfa_log.clicked().connect(&SlotNoArgs::new(&app.window, move || {
+            if let Some(log) = tkfa_start_log(&this) {
+                crate::details::reveal(&log.to_string_lossy());
+            }
         }));
         self.features.connect(app);
     }
@@ -154,11 +202,17 @@ impl DllTabUi {
                 (None, true) => (t!("dlls-card-not-installed"), None),
             }
         };
-        for (i, name, sub, color) in [(0, t!("dlls-se-name"), se_sub, None), (1, t!("dlls-coop-name"), coop_sub, coop_color)] {
+        let (tkfa_sub, tkfa_color) = self.refresh_tkfa(app, running);
+        for (i, name, sub, color) in [
+            (0, t!("dlls-se-name"), se_sub, None),
+            (1, t!("dlls-coop-name"), coop_sub, coop_color),
+            (2, t!("dlls-tkfa-name"), tkfa_sub, tkfa_color),
+        ] {
             if let Some(item) = self.cards.item(i).as_ref() {
                 item.set_text(&qs(format!("{name}\n{sub}")));
-                if let Some(c) = color {
-                    item.set_foreground(&QBrush::from_q_color(&c));
+                match color {
+                    Some(c) => item.set_foreground(&QBrush::from_q_color(&c)),
+                    None => item.set_foreground(&QBrush::new()),
                 }
             }
         }
@@ -166,4 +220,38 @@ impl DllTabUi {
         app.settings.refresh_coop_box(app);
         self.features.load(app);
     }
+
+    /// The Three Kingdoms For All page. Returns its card's second line and colour.
+    unsafe fn refresh_tkfa(&self, app: &Rc<App>, running: bool) -> (String, Option<cpp_core::CppBox<qt_gui::QColor>>) {
+        let (tkfa, supported) = {
+            let st = app.st.borrow();
+            (st.tkfa(), st.coop_supported())
+        };
+        let usable = tkfa.is_some() && supported;
+        self.use_tkfa.set_enabled(usable && !running);
+        self.tkfa_folder.set_enabled(tkfa.is_some());
+        self.tkfa_log.set_enabled(tkfa_start_log(app).is_some());
+        self.use_tkfa.set_checked(tkfa.as_ref().is_some_and(|t| t.enabled));
+        let version = |t: &tkmm_core::tkfa::Tkfa| t.version.clone().unwrap_or_else(|| "?".into());
+        let (text, color, sub, sub_color) = match &tkfa {
+            None => (t!("dlls-tkfa-status-none"), icons::amber(), t!("dlls-card-not-installed"), None),
+            Some(_) if !supported => (t!("coop-problem-unsupported-build"), icons::red(), t!("dlls-card-steam-only"), None),
+            Some(t) if !t.problems.is_empty() => {
+                let text = t.problems.iter().map(|p| p.text()).collect::<Vec<_>>().join("\n");
+                (text, icons::red(), t!("dlls-card-needs-attention"), Some(icons::red()))
+            }
+            Some(t) if t.enabled => (t!("dlls-tkfa-status-on", version = version(t), file = &t.file), icons::green(), t!("dlls-card-on", version = version(t)), None),
+            Some(t) if !t.dll_present => (t!("tkfa-problem-dll-missing"), icons::red(), t!("dlls-card-needs-attention"), Some(icons::red())),
+            Some(t) => (t!("dlls-tkfa-status-off", version = version(t), file = &t.file), icons::grey(), t!("dlls-card-off", version = version(t)), None),
+        };
+        self.tkfa_status.set_text(&qs(&text));
+        colored(&self.tkfa_status, &color);
+        (sub, sub_color)
+    }
+}
+
+/// The start log the mod's script leaves in the game folder.
+fn tkfa_start_log(app: &Rc<App>) -> Option<std::path::PathBuf> {
+    let root = app.st.borrow().paths.game_root.clone()?;
+    Some(std::path::Path::new(&root).join(tkmm_core::tkfa::START_LOG)).filter(|p| p.is_file())
 }

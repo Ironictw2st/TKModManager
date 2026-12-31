@@ -4,6 +4,14 @@ The section for a tagged version becomes that release's notes, shown in the app'
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-12-31
+
+### Added
+- **Three Kingdoms For All in the DLLs tab.** The simultaneous-turns mod has its own entry: whether
+  its DLL is there, its version, and a switch for the profile that puts its pack first in the mod
+  list. The manager warns before a launch in which it could not work, and when a different copy in
+  the game's data folder would load in place of a Workshop mod your friends use.
+
 ## [0.7.4] - 2026-12-22
 
 ### Fixed

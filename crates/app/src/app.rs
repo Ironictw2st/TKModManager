@@ -777,6 +777,11 @@ impl App {
         if !coop.is_empty() && !crate::dialogs::confirm(&self.window, &t!("app-coop-title"), &t!("app-coop-start-anyway", problems = coop.join("\n\n"))) {
             return;
         }
+        let tkfa: Vec<String> = self.st.borrow().tkfa().map(|t| t.problems.iter().map(|p| p.text()).collect()).unwrap_or_default();
+        if !tkfa.is_empty() && !crate::dialogs::confirm(&self.window, &t!("dlls-tkfa-name"), &t!("app-coop-start-anyway", problems = tkfa.join("\n\n"))) {
+            self.open_dll_card(crate::dll_tab::Card::ForAll);
+            return;
+        }
         if !shadowed.is_empty()
             && !crate::dialogs::confirm(
                 &self.window,

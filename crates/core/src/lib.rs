@@ -38,6 +38,7 @@ pub mod status;
 pub mod steam_ugc;
 pub mod steam_acf;
 pub mod sync;
+pub mod tkfa;
 pub mod update;
 pub mod winproc;
 pub mod workshop;
