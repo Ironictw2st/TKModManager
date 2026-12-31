@@ -20,6 +20,8 @@ pub struct ListMod {
 pub struct ListInput {
     /// Enabled packs in profile order (movies may be mixed in; they get no `mod` line).
     pub enabled: Vec<ListMod>,
+    /// Working directories listed before every pack's folder (Three Kingdoms For All's DLL).
+    pub first_dirs: Vec<String>,
     /// Disabled movie packs that live in data/ (the engine would load them otherwise).
     pub excluded_data_movies: Vec<String>,
     /// Extra working directories to add last (e.g. the generated options pack folder).
@@ -42,6 +44,9 @@ pub fn build(input: &ListInput) -> String {
             dirs.push(d);
         }
     };
+    for d in &input.first_dirs {
+        push_dir(d);
+    }
     for m in &input.enabled {
         if let Some(d) = &m.dir {
             push_dir(d);
@@ -105,6 +110,7 @@ mod tests {
     #[test]
     fn builds_ca_shaped_list() {
         let input = ListInput {
+            first_dirs: vec![],
             enabled: vec![
                 m("!!a.pack", Some(r"C:\ws\1"), false),
                 m("b.pack", None, false),
@@ -143,11 +149,22 @@ mod tests {
     #[test]
     fn roundtrip() {
         let input = ListInput {
+            first_dirs: vec![],
             enabled: vec![m("a.pack", Some("C:/ws/1"), false), m("b.pack", None, false)],
             ..Default::default()
         };
         let p = parse(&build(&input));
         assert_eq!(p.dirs, vec!["C:/ws/1"]);
         assert_eq!(p.mods, vec!["a.pack", "b.pack"]);
+    }
+
+    #[test]
+    fn first_dirs_come_before_pack_folders() {
+        let input = ListInput {
+            first_dirs: vec![r"C:\dll".into()],
+            enabled: vec![ListMod { file: "a.pack".into(), dir: Some(r"C:\ws\1".into()), is_movie: false }],
+            ..Default::default()
+        };
+        assert_eq!(build(&input), "add_working_directory \"C:/dll\";\nadd_working_directory \"C:/ws/1\";\nmod \"a.pack\";\n");
     }
 }

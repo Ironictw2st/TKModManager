@@ -181,6 +181,9 @@ pub fn launch_game(ctx: &Ctx, out: &Emit, profile: &Profile, load_save: Option<&
     emit(out, "writing", t!("launch-msg-writing"), None);
     let scan = state.scan();
     let mut input = list_input_for(&profile, &scan);
+    if let Some(dir) = crate::tkfa::launch_dir(profile, &scan) {
+        input.first_dirs.push(dir.to_string_lossy().into_owned());
+    }
     if profile.skip_intro {
         let (dir, name) = options_pack::build(true)?;
         input.extra_dirs.push(dir.to_string_lossy().into_owned());

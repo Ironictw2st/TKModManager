@@ -8,11 +8,12 @@
 
 use crate::app::{App, DIRTY_DETAILS, DIRTY_LAUNCH, DIRTY_LIST};
 use crate::details::{bold, colored, label};
+use crate::events::UiEvent;
 use crate::icons;
 use crate::se_settings::Features;
 use qt_core::{qs, QBox, SlotNoArgs, SlotOfBool, SlotOfInt};
 use qt_gui::QBrush;
-use qt_widgets::{QCheckBox, QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSplitter, QStackedWidget, QVBoxLayout, QWidget};
+use qt_widgets::{QCheckBox, QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QProgressBar, QPushButton, QScrollArea, QSplitter, QStackedWidget, QVBoxLayout, QWidget};
 use std::rc::Rc;
 
 /// Card lists: roomy rows, and a quiet selection (the Windows accent can be red, which reads as
@@ -36,6 +37,10 @@ pub struct DllTabUi {
     use_se: QBox<QCheckBox>,
     tkfa_status: QBox<QLabel>,
     use_tkfa: QBox<QCheckBox>,
+    tkfa_get: QBox<QPushButton>,
+    tkfa_note: QBox<QLabel>,
+    tkfa_progress: QBox<QProgressBar>,
+    tkfa_busy: std::cell::Cell<bool>,
     tkfa_folder: QBox<QPushButton>,
     tkfa_log: QBox<QPushButton>,
     pub features: Rc<Features>,
@@ -110,6 +115,8 @@ impl DllTabUi {
             use_tkfa.set_tool_tip(&qs(t!("dlls-tkfa-use-tip")));
             v.add_widget(&use_tkfa);
             let row = QHBoxLayout::new_0a();
+            let tkfa_get = QPushButton::from_q_string(&qs(t!("dlls-tkfa-download")));
+            row.add_widget(&tkfa_get);
             let tkfa_folder = QPushButton::from_q_string(&qs(t!("dlls-tkfa-folder")));
             let tkfa_log = QPushButton::from_q_string(&qs(t!("dlls-tkfa-log")));
             tkfa_log.set_tool_tip(&qs(t!("dlls-tkfa-log-tip")));
@@ -117,6 +124,12 @@ impl DllTabUi {
             row.add_widget(&tkfa_log);
             row.add_stretch_1a(1);
             v.add_layout_1a(&row);
+            let tkfa_note = label("");
+            v.add_widget(&tkfa_note);
+            let tkfa_progress = QProgressBar::new_0a();
+            tkfa_progress.set_range(0, 100);
+            tkfa_progress.set_visible(false);
+            v.add_widget(&tkfa_progress);
             v.add_stretch_1a(1);
 
             cards.set_current_row_1a(0);
@@ -126,7 +139,7 @@ impl DllTabUi {
                     pp.set_current_index(i)
                 }
             }));
-            DllTabUi { root, cards, pages, status, use_se, tkfa_status, use_tkfa, tkfa_folder, tkfa_log, features }
+            DllTabUi { root, cards, pages, status, use_se, tkfa_status, use_tkfa, tkfa_get, tkfa_note, tkfa_progress, tkfa_busy: std::cell::Cell::new(false), tkfa_folder, tkfa_log, features }
         }
     }
 
@@ -156,6 +169,21 @@ impl DllTabUi {
             }
             drop(st);
             this.mark(DIRTY_LAUNCH | DIRTY_LIST | DIRTY_DETAILS);
+        }));
+        let this = app.clone();
+        self.tkfa_get.clicked().connect(&SlotNoArgs::new(&app.window, move || {
+            let ui = &this.dll_tab;
+            if ui.tkfa_busy.replace(true) {
+                return;
+            }
+            ui.tkfa_get.set_enabled(false);
+            ui.tkfa_note.set_text(&qs(t!("settings-checking-github")));
+            ui.tkfa_progress.set_value(0);
+            ui.tkfa_progress.set_visible(true);
+            this.bus.spawn(move |bus| {
+                let b = bus.clone();
+                Some(UiEvent::TkfaDone(tkmm_core::tkfa::download(&move |f| b.send(UiEvent::TkfaProgress(f)))))
+            });
         }));
         let this = app.clone();
         self.tkfa_folder.clicked().connect(&SlotNoArgs::new(&app.window, move || {
@@ -221,6 +249,22 @@ impl DllTabUi {
         self.features.load(app);
     }
 
+    pub unsafe fn on_tkfa_progress(&self, f: f64) {
+        self.tkfa_progress.set_value((f * 100.0) as i32);
+    }
+
+    pub unsafe fn on_tkfa_done(&self, app: &Rc<App>, r: Result<bool, String>) {
+        self.tkfa_busy.set(false);
+        self.tkfa_progress.set_visible(false);
+        match r {
+            Ok(new) => self.tkfa_note.set_text(&qs(if new { t!("dlls-tkfa-downloaded") } else { t!("dlls-tkfa-newest") })),
+            Err(e) => {
+                self.tkfa_note.set_text(&qs(t!("dlls-tkfa-download-failed")));
+                crate::dialogs::error(&app.window, &e);
+            }
+        }
+    }
+
     /// The Three Kingdoms For All page. Returns its card's second line and colour.
     unsafe fn refresh_tkfa(&self, app: &Rc<App>, running: bool) -> (String, Option<cpp_core::CppBox<qt_gui::QColor>>) {
         let (tkfa, supported) = {
@@ -229,6 +273,9 @@ impl DllTabUi {
         };
         let usable = tkfa.is_some() && supported;
         self.use_tkfa.set_enabled(usable && !running);
+        let have = tkmm_core::tkfa::downloaded();
+        self.tkfa_get.set_text(&qs(if have { t!("dlls-tkfa-check") } else { t!("dlls-tkfa-download") }));
+        self.tkfa_get.set_enabled(supported && !running && !self.tkfa_busy.get());
         self.tkfa_folder.set_enabled(tkfa.is_some());
         self.tkfa_log.set_enabled(tkfa_start_log(app).is_some());
         self.use_tkfa.set_checked(tkfa.as_ref().is_some_and(|t| t.enabled));

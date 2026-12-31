@@ -1235,6 +1235,11 @@ impl App {
                 self.mark(DIRTY_ALL);
             }
             UiEvent::CoopRemote(r, startup) => self.settings.on_coop_remote(self, r, startup),
+            UiEvent::TkfaProgress(f) => self.dll_tab.on_tkfa_progress(f),
+            UiEvent::TkfaDone(r) => {
+                self.dll_tab.on_tkfa_done(self, r);
+                self.mark(DIRTY_ALL);
+            }
             UiEvent::CoopProgress(f) => self.settings.on_coop_progress(f),
             UiEvent::CoopSetupDone(r) => {
                 self.settings.on_coop_setup_done(self, r);

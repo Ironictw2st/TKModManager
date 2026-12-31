@@ -71,6 +71,9 @@ pub enum UiEvent {
     /// Newest Coop release (None = no release with a Setup). `true` = the startup check.
     CoopRemote(Result<Option<CoopRelease>, String>, bool),
     CoopProgress(f64),
+    TkfaProgress(f64),
+    /// Three Kingdoms For All's DLL: Ok(true) = installed, Ok(false) = already the newest.
+    TkfaDone(Result<bool, String>),
     /// Setup was downloaded, verified and has exited: its exit code, or why it never ran.
     CoopSetupDone(Result<u32, String>),
 }

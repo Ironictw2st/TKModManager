@@ -4,6 +4,13 @@ The section for a tagged version becomes that release's notes, shown in the app'
 
 ## [Unreleased]
 
+## [0.7.6] - 2026-12-31
+
+### Added
+- **Download Three Kingdoms For All's DLL here.** The DLLs tab downloads it, checks it against its
+  published hash and keeps it in the manager's own folder. Nothing goes into the game folder, and
+  the Workshop item only needs the pack. Every player should have the newest DLL.
+
 ## [0.7.5] - 2026-12-31
 
 ### Added

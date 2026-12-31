@@ -59,16 +59,24 @@ dlls-tkfa-about = All players take their campaign turn at the same time, for 2 t
 # $version = the DLL's version, $file = the pack's file name
 dlls-tkfa-status-on = v{ $version } starts with this profile ({ $file }).
 dlls-tkfa-status-off = Off for this profile. v{ $version } is installed ({ $file }).
-dlls-tkfa-status-none = Not installed. Put its pack and DLL together in the game's data folder.
+dlls-tkfa-status-none = Its pack is not installed. Subscribe to it on the Workshop, then download its DLL below.
 dlls-tkfa-use = Use Three Kingdoms For All with this profile
 dlls-tkfa-use-tip = Switches its pack on and moves it to the top of the mod list. The pack starts the DLL at the main menu.
+dlls-tkfa-download = Download the DLL
+dlls-tkfa-check = Check for a newer DLL
+dlls-tkfa-downloaded = Downloaded. It is used the next time you press Play.
+dlls-tkfa-newest = You already have the newest DLL.
+dlls-tkfa-download-failed = The download did not finish.
+err-tkfa-game-running = Close the game first: it is using the DLL.
+err-tkfa-none = No download of the DLL was found on GitHub.
+err-tkfa-sum = The downloaded DLL does not match its published hash. Nothing was changed; try again.
 dlls-tkfa-folder = Show the DLL
 dlls-tkfa-log = Show the start log
 dlls-tkfa-log-tip = Written each time the game reaches the main menu. It says whether the DLL started.
 
 ## Three Kingdoms For All: why it would not work
 
-tkfa-problem-dll-missing = Three Kingdoms For All's DLL is missing. It must be in the same folder as its pack; without it turns are not simultaneous.
+tkfa-problem-dll-missing = Three Kingdoms For All's DLL is missing. Download it on the DLLs tab; without it turns are not simultaneous.
 tkfa-problem-original = This is the original Three Kingdoms For All, which does not start from this manager. Use the Script Extender edition.
 tkfa-problem-several = More than one edition of Three Kingdoms For All is on. Keep only one.
 tkfa-problem-lobby-hidden = 190 Expanded's own lobby hides the one for 3 and 4 players. Use the 190 Expanded edition of Three Kingdoms For All and keep it above 190 Expanded in the mod list.

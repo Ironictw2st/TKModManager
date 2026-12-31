@@ -247,7 +247,9 @@ impl State {
     /// Three Kingdoms For All as the active profile would load it (None = not installed).
     pub fn tkfa(&self) -> Option<tkmm_core::tkfa::Tkfa> {
         let coop_active = self.coop.as_ref().is_some_and(|c| c.active());
-        tkmm_core::tkfa::detect(&self.active(), &self.mods, coop_active)
+        let mut dirs = vec![tkmm_core::tkfa::install_dir()];
+        dirs.extend(self.paths.game_root.as_ref().map(|r| std::path::Path::new(r).join("data")));
+        tkmm_core::tkfa::detect(&self.active(), &self.mods, &dirs, coop_active)
     }
 
     pub fn cutoff(&self, settings_cutoff: Option<u64>) -> u64 {
