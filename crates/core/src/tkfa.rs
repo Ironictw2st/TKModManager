@@ -41,7 +41,7 @@ pub fn is_pack(file: &str) -> bool {
 }
 
 /// An edition whose DLL this manager downloads and the game can start.
-fn starts_here(file: &str) -> bool {
+pub fn starts_here(file: &str) -> bool {
     variant(file).is_some_and(|v| VARIANTS[v].1 == SE_DLL)
 }
 

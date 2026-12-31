@@ -146,6 +146,8 @@ fn respaced_pack_cols(line: &str) -> Vec<String> {
     let mut tail = Vec::new();
     if toks.len() >= 4 && is_sha(toks[toks.len() - 1]) && toks[toks.len() - 2].parse::<u64>().is_ok() {
         tail = toks.split_off(toks.len() - 2);
+    } else if toks.len() >= 3 && toks[toks.len() - 2].ends_with(".pack") && toks[toks.len() - 1].parse::<u64>().is_ok() {
+        tail = toks.split_off(toks.len() - 1); // exported without a hash
     }
     if let Some(j) = toks.iter().position(|t| *t == "#") {
         return vec![toks[..j].join(" "), format!("# {}", toks[j + 1..].join(" "))];
@@ -207,6 +209,65 @@ pub fn parse_export(text: &str) -> Vec<ExportRow> {
         out.push(ExportRow { key: key.to_string(), file, size, sha256 });
     }
     out
+}
+
+/// What importing an export would do here.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportPlan {
+    /// The profile name in the export's first line.
+    pub name: Option<String>,
+    /// Our keys in their load order. A Workshop pack that is missing keeps its key, so it takes
+    /// its place once Steam has it.
+    pub keys: Vec<String>,
+    /// Workshop items to subscribe to: (id, one of its files).
+    pub missing: Vec<(u64, String)>,
+    /// Packs we do not have that are not from the Workshop.
+    pub unavailable: Vec<String>,
+    /// The list uses Three Kingdoms For All, which needs its DLL.
+    pub needs_tkfa: bool,
+}
+
+pub fn plan_import(text: &str, mods: &[ModEntry]) -> ImportPlan {
+    let mut plan = ImportPlan { name: export_name(text), ..Default::default() };
+    for r in parse_export(text) {
+        plan.needs_tkfa |= crate::tkfa::starts_here(&r.file);
+        let key = match match_local(&r, mods) {
+            Some(m) => m.key.clone(),
+            None => {
+                match r.key.strip_prefix("ws:").and_then(|k| k.split('/').next()).and_then(|id| id.parse::<u64>().ok()) {
+                    Some(id) if plan.missing.iter().any(|m| m.0 == id) => {}
+                    Some(id) => plan.missing.push((id, r.file.clone())),
+                    None => plan.unavailable.push(r.file.clone()),
+                }
+                r.key.clone()
+            }
+        };
+        if !plan.keys.contains(&key) {
+            plan.keys.push(key);
+        }
+    }
+    plan
+}
+
+fn export_name(text: &str) -> Option<String> {
+    let line = text.lines().find(|l| l.trim_start().starts_with("# TK Mod Manager profile \""))?;
+    let (from, to) = (line.find('"')? + 1, line.rfind('"')?);
+    line.get(from..to).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string)
+}
+
+/// `name`, or `name (2)`, `name (3)`… when it is taken.
+pub fn free_name(name: &str, taken: &[&str]) -> String {
+    let name = name.trim();
+    if !taken.contains(&name) {
+        return name.to_string();
+    }
+    (2..).map(|n| format!("{name} ({n})")).find(|n| !taken.contains(&n.as_str())).unwrap_or_default()
+}
+
+/// A file name for an exported profile.
+pub fn export_file_name(profile: &str) -> String {
+    let plain: String = profile.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+    format!("{}.txt", plain.trim().trim_end_matches('.'))
 }
 
 /// The local pack an exported row refers to: Workshop rows by id + file, the rest by file name
@@ -412,6 +473,30 @@ mod tests {
         assert_eq!((old.store, old.version.as_str()), (Some(GameStore::Steam), ""));
         let odd = parse_export_game("@game\tbuild\t0x1/0x2\n@game\tlabel\tSomething 2\n").unwrap();
         assert_eq!((odd.store, odd.label()), (None, "Something 2".to_string()));
+    }
+
+    #[test]
+    fn import_plan() {
+        let rows = [ph("ws:7/!a b.pack", "!a b.pack", 10, 'a'), ph("ws:1/x.pack", "x.pack", 5, 'b'), ph("ws:7/c.pack", "c.pack", 1, 'c'),
+            ph("data:mine.pack", "mine.pack", 1, 'd'), ph("data:!!!three_kingdoms_for_all_se_190e.pack", "!!!three_kingdoms_for_all_se_190e.pack", 1, 'e')];
+        let rows: Vec<PackHash> = rows.into_iter().map(|r| PackHash { sha256: String::new(), ..r }).collect();
+        let text = build_export("My \"best\" list", &rows, "2026-12-31", &BTreeMap::new(), None, None);
+        let mods = [m("ws:1/x.pack", "x.pack", 5, ModSource::Workshop), m("ws:9/!!!three_kingdoms_for_all_se_190e.pack", "!!!three_kingdoms_for_all_se_190e.pack", 1, ModSource::Workshop)];
+        let plan = plan_import(&text, &mods);
+        assert_eq!(plan, ImportPlan {
+            name: Some("My \"best\" list".into()),
+            keys: ["ws:7/!a b.pack", "ws:1/x.pack", "ws:7/c.pack", "data:mine.pack", "ws:9/!!!three_kingdoms_for_all_se_190e.pack"].map(String::from).to_vec(),
+            missing: vec![(7, "!a b.pack".into())],
+            unavailable: vec!["mine.pack".into()],
+            needs_tkfa: true,
+        });
+        // Pasted through Discord: tabs are spaces, and these rows have no hash.
+        assert_eq!(parse_export(&text.replace('\t', "    ")), parse_export(&text));
+        assert_eq!(parse_export(&text)[0].size, Some(10));
+        assert_eq!(plan_import("nothing", &mods), ImportPlan::default());
+        assert_eq!(free_name("A", &["B"]), "A");
+        assert_eq!(free_name("A", &["A", "A (2)"]), "A (3)");
+        assert_eq!(export_file_name("190 [MP]: a/b?"), "190 [MP]_ a_b_.txt");
     }
 
     #[test]

@@ -53,6 +53,13 @@ pub(crate) fn cached_hashes(scan: &[crate::packs::ModEntry]) -> HashMap<String, 
     }).collect()
 }
 
+/// Rows for an export that must not wait: the hash only where it is already known, else empty.
+pub fn known_hashes(packs: &[&crate::packs::ModEntry]) -> Vec<PackHash> {
+    let scan: Vec<crate::packs::ModEntry> = packs.iter().map(|m| (*m).clone()).collect();
+    let mut known = cached_hashes(&scan);
+    scan.into_iter().map(|m| PackHash { sha256: known.remove(&m.key).unwrap_or_default(), key: m.key, file: m.file, size: m.size }).collect()
+}
+
 /// Stream a file through sha256, calling `on_chunk(bytes)` as it goes.
 pub fn sha256_file(path: &Path, mut on_chunk: impl FnMut(u64)) -> Result<String, String> {
     let mut f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;

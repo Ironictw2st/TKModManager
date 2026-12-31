@@ -8,9 +8,9 @@
 //! line per event on stdout and exits. Loading the DLL dynamically keeps it out of the
 //! manager's import table, so a missing DLL only disables this feature.
 //!
-//! The helper has three modes (see [`Mode`]): download (the default), resubscribe (unsubscribe
-//! and subscribe again, then download: the second step of "Repair download") and inspect
-//! (read-only: report what Steam says about each item).
+//! The helper has four modes (see [`Mode`]): download (the default), resubscribe (unsubscribe
+//! and subscribe again, then download: the second step of "Repair download"), subscribe
+//! (for an imported profile) and inspect (read-only: report what Steam says about each item).
 
 use crate::t;
 use core::ffi::c_void;
@@ -34,6 +34,8 @@ pub enum Mode {
     Download,
     /// Unsubscribe, subscribe again, then download.
     Resubscribe,
+    /// Subscribe to items that are not subscribed yet and leave the download to Steam.
+    Subscribe,
     /// Read-only: one `State` per item.
     Inspect,
 }
@@ -43,12 +45,14 @@ impl Mode {
         match self {
             Mode::Download => "download",
             Mode::Resubscribe => "resubscribe",
+            Mode::Subscribe => "subscribe",
             Mode::Inspect => "inspect",
         }
     }
     pub fn parse(arg: Option<&str>) -> Mode {
         match arg {
             Some("resubscribe") => Mode::Resubscribe,
+            Some("subscribe") => Mode::Subscribe,
             Some("inspect") => Mode::Inspect,
             _ => Mode::Download,
         }
@@ -277,6 +281,20 @@ impl Steam {
         true
     }
 
+    /// Subscribe to every item at once and wait until Steam has them all, or `timeout` passes.
+    /// Emits one `Finished` per id. Steam downloads them by itself afterwards, so this process
+    /// does not have to count as the running game for hours.
+    pub fn subscribe_all(&self, ids: &[u64], timeout: Duration, emit: &mut dyn FnMut(Event)) {
+        for &id in ids.iter().filter(|&&id| self.state(id) & STATE_SUBSCRIBED == 0) {
+            unsafe { (self.subscribe)(self.ugc, id) };
+        }
+        let start = Instant::now();
+        for &id in ids {
+            let ok = self.wait_state(id, timeout.saturating_sub(start.elapsed()).max(Duration::from_millis(1)), |s| s & STATE_SUBSCRIBED != 0);
+            emit(Event::Finished { id, ok, message: if ok { String::new() } else { t!("steam-not-subscribed") } });
+        }
+    }
+
     /// Queue high-priority downloads and follow them until each one settles or `timeout`
     /// passes. Emits progress and one `Finished` per id.
     pub fn force_download(&self, ids: &[u64], timeout: Duration, emit: &mut dyn FnMut(Event)) {
@@ -354,6 +372,9 @@ pub fn run_helper(ids: &[u64]) -> i32 {
 /// How long a download may take before the helper gives up on it.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
+/// How long Steam may take to accept a list of new subscriptions.
+pub const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(45);
+
 /// [`run_helper`] for any mode.
 pub fn run_helper_mode(ids: &[u64], mode: Mode, timeout: Duration) -> i32 {
     let mut out = |e: Event| {
@@ -375,6 +396,7 @@ pub fn run_helper_mode(ids: &[u64], mode: Mode, timeout: Duration) -> i32 {
                         out(Event::State { id, info: steam.inspect(id) });
                     }
                 }
+                Mode::Subscribe => steam.subscribe_all(ids, timeout, &mut out),
                 Mode::Resubscribe => {
                     let again: Vec<u64> = ids.iter().copied().filter(|&id| steam.resubscribe(id, &mut out)).collect();
                     steam.force_download(&again, timeout, &mut out);
@@ -637,7 +659,7 @@ mod tests {
 
     #[test]
     fn modes_and_state_words() {
-        for m in [Mode::Download, Mode::Resubscribe, Mode::Inspect] {
+        for m in [Mode::Download, Mode::Resubscribe, Mode::Subscribe, Mode::Inspect] {
             assert_eq!(Mode::parse(Some(m.arg())), m);
         }
         assert_eq!(Mode::parse(None), Mode::Download);

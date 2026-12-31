@@ -300,3 +300,41 @@ repair-reset-space = Free space: { $free } (about { $need } needed).
 steam-older-version = Steam keeps installing an older version ({ $have } on disk, the Workshop version is { $published }). Unsubscribe from the item, check that its folder is gone, subscribe again and wait for the download.
 steam-download-redone = Steam had installed an older version; downloaded again from scratch
 steam-version-unverified = Steam finished, but the requested Workshop version could not be verified. Check Steam Downloads and retry before playing.
+
+## Export profile / Import profile (Actions menu)
+
+share-filter = Mod list
+share-export-title = Export profile
+share-exported = Profile exported. Send the file to your friend; they use Actions > Import profile.
+share-import-title = Import profile
+share-import-button = Import
+share-steam-busy = Steam is still busy with another update. Try again when it is done.
+share-import-ask = Add the profile "{ $name }" with { $count ->
+        [one] { $count } mod
+       *[other] { $count } mods
+    }?
+share-import-subscribe =
+    { $count ->
+        [one] This mod is not installed. You will be subscribed to it on the Workshop:
+       *[other] These { $count } mods are not installed. You will be subscribed to them on the Workshop:
+    }
+    { $files }
+share-import-unavailable =
+    Not installed, and not from the Workshop. Ask your friend for:
+    { $files }
+share-import-tkfa = Three Kingdoms For All's DLL will be downloaded too.
+share-subscribing = Steam: subscribing to { $count ->
+        [one] { $count } mod
+       *[other] { $count } mods
+    }…
+share-subscribed =
+    Subscribed to { $count ->
+        [one] { $count } mod
+       *[other] { $count } mods
+    }. Steam is downloading now; you can follow it on Steam's Downloads page.
+
+    Wait until it is finished before you press Play.
+share-subscribe-failed =
+    Steam subscribed you to { $count }, but not to the ones below. They may be private or deleted. Open the links to check:
+share-subscribe-error =
+    Steam could not subscribe you ({ $error }). Subscribe with these links instead:

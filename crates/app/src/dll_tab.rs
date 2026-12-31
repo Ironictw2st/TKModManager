@@ -171,20 +171,7 @@ impl DllTabUi {
             this.mark(DIRTY_LAUNCH | DIRTY_LIST | DIRTY_DETAILS);
         }));
         let this = app.clone();
-        self.tkfa_get.clicked().connect(&SlotNoArgs::new(&app.window, move || {
-            let ui = &this.dll_tab;
-            if ui.tkfa_busy.replace(true) {
-                return;
-            }
-            ui.tkfa_get.set_enabled(false);
-            ui.tkfa_note.set_text(&qs(t!("settings-checking-github")));
-            ui.tkfa_progress.set_value(0);
-            ui.tkfa_progress.set_visible(true);
-            this.bus.spawn(move |bus| {
-                let b = bus.clone();
-                Some(UiEvent::TkfaDone(tkmm_core::tkfa::download(&move |f| b.send(UiEvent::TkfaProgress(f)))))
-            });
-        }));
+        self.tkfa_get.clicked().connect(&SlotNoArgs::new(&app.window, move || this.dll_tab.download_tkfa(&this)));
         let this = app.clone();
         self.tkfa_folder.clicked().connect(&SlotNoArgs::new(&app.window, move || {
             if let Some(t) = this.st.borrow().tkfa() {
@@ -247,6 +234,21 @@ impl DllTabUi {
         app.settings.refresh_dll_box(app);
         app.settings.refresh_coop_box(app);
         self.features.load(app);
+    }
+
+    /// Get Three Kingdoms For All's newest DLL (also after importing a profile that uses it).
+    pub unsafe fn download_tkfa(&self, app: &Rc<App>) {
+        if self.tkfa_busy.replace(true) {
+            return;
+        }
+        self.tkfa_get.set_enabled(false);
+        self.tkfa_note.set_text(&qs(t!("settings-checking-github")));
+        self.tkfa_progress.set_value(0);
+        self.tkfa_progress.set_visible(true);
+        app.bus.spawn(move |bus| {
+            let b = bus.clone();
+            Some(UiEvent::TkfaDone(tkmm_core::tkfa::download(&move |f| b.send(UiEvent::TkfaProgress(f)))))
+        });
     }
 
     pub unsafe fn on_tkfa_progress(&self, f: f64) {

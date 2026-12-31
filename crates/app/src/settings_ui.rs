@@ -1187,9 +1187,7 @@ impl SettingsUi {
             HashPurpose::Export => {
                 let (name, date, se_sim, coop, game) = {
                     let st = app.st.borrow();
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                    let (y, m, d) = ymd(now);
-                    (st.profiles.active.clone(), format!("{y}-{m:02}-{d:02}"), dll::se_config_for(&st.active(), &app.ctx.settings()).sim_values(), st.coop.as_ref().map(|c| c.sync_version()), st.game_build())
+                    (st.profiles.active.clone(), today(), dll::se_config_for(&st.active(), &app.ctx.settings()).sim_values(), st.coop.as_ref().map(|c| c.sync_version()), st.game_build())
                 };
                 let text = sync::build_export(&name, &hashes, &date, &se_sim, coop.as_deref(), game.as_ref());
                 crate::dialogs::show_text(&app.window, &t!("settings-export-title"), &t!("settings-export-intro"), &text);
@@ -1371,29 +1369,33 @@ impl SettingsUi {
                 } else {
                     t!("settings-imported", count = keys.len(), name = &name)
                 }));
-                // The new profile is active now; offer the partner's campaign settings with it.
-                if let Some(theirs) = sync::parse_export_se(&text) {
-                    let base = dll::default_se_config(&app.ctx.settings());
-                    let diffs = tkmm_core::se_config::diff_sim(&base.sim_values(), &theirs);
-                    if !diffs.is_empty()
-                        && crate::dialogs::confirm(
-                            &app.window,
-                            &t!("settings-se-import-title"),
-                            &format!(
-                                "{}\n\n{}\n\n{}",
-                                t!("settings-se-import-differs", count = diffs.len()),
-                                diffs.iter().map(|(k, a, b)| t!("settings-se-diff-line", key = k, mine = a, theirs = b)).collect::<Vec<_>>().join("\n"),
-                                t!("settings-se-import-use", name = &name)
-                            ),
-                        )
-                    {
-                        let adopted = base.with_sim(&theirs);
-                        app.st.borrow_mut().update_active(|p| p.se_config = Some(adopted));
-                        app.mark(DIRTY_ALL);
-                    }
-                }
+                self.offer_se_settings(app, &text, &name);
             }
             Err(e) => crate::dialogs::error(&app.window, &e),
+        }
+    }
+
+    /// The new profile is active now; offer the partner's campaign settings with it.
+    pub unsafe fn offer_se_settings(&self, app: &Rc<App>, text: &str, name: &str) {
+        if let Some(theirs) = sync::parse_export_se(text) {
+            let base = dll::default_se_config(&app.ctx.settings());
+            let diffs = tkmm_core::se_config::diff_sim(&base.sim_values(), &theirs);
+            if !diffs.is_empty()
+                && crate::dialogs::confirm(
+                    &app.window,
+                    &t!("settings-se-import-title"),
+                    &format!(
+                        "{}\n\n{}\n\n{}",
+                        t!("settings-se-import-differs", count = diffs.len()),
+                        diffs.iter().map(|(k, a, b)| t!("settings-se-diff-line", key = k, mine = a, theirs = b)).collect::<Vec<_>>().join("\n"),
+                        t!("settings-se-import-use", name = name)
+                    ),
+                )
+            {
+                let adopted = base.with_sim(&theirs);
+                app.st.borrow_mut().update_active(|p| p.se_config = Some(adopted));
+                app.mark(DIRTY_ALL);
+            }
         }
     }
 
@@ -1433,7 +1435,7 @@ impl SettingsUi {
         }
     }
 
-    unsafe fn make_profile(&self, app: &Rc<App>, name: &str, keys: &[String]) -> Result<(), String> {
+    pub unsafe fn make_profile(&self, app: &Rc<App>, name: &str, keys: &[String]) -> Result<(), String> {
         {
             let mut st = app.st.borrow_mut();
             let mods = st.mods.clone();
@@ -1635,4 +1637,11 @@ pub fn se_changed(c: &tkmm_core::se_config::SeConfig) -> Vec<String> {
     let mut out: Vec<String> = tkmm_core::se_config::KEYS.iter().filter(|k| !c.is_default(k.key)).map(|k| k.label()).collect();
     out.extend(c.unknown().map(|(k, _)| k.clone()));
     out
+}
+
+/// Today as `2026-12-31`, for an export's first line.
+pub fn today() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (y, m, d) = ymd(now);
+    format!("{y}-{m:02}-{d:02}")
 }

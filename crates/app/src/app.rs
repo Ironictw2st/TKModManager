@@ -848,6 +848,11 @@ impl App {
         add(t!("app-menu-delete"), Box::new(move || this.profile_delete()));
         m.add_separator();
         let this = self.clone();
+        add(t!("app-menu-export"), Box::new(move || this.export_profile()));
+        let this = self.clone();
+        add(t!("app-menu-import"), Box::new(move || this.import_profile()));
+        m.add_separator();
+        let this = self.clone();
         add(t!("app-menu-install-archive"), Box::new(move || this.pick_archive()));
         let this = self.clone();
         add(t!("app-menu-check-nexus"), Box::new(move || this.check_nexus_updates(true)));
@@ -1221,6 +1226,7 @@ impl App {
             UiEvent::NexusUser(r) => self.settings.on_nexus_user(self, r),
             UiEvent::SteamDl(e) => self.on_steam_event(e),
             UiEvent::SteamDlDone(r) => self.on_steam_done(r),
+            UiEvent::Subscribed { count, failed, error } => self.on_subscribed(count, failed, error),
             UiEvent::Repair(e) => self.on_repair_event(e),
             UiEvent::RepairDone { outcome, reset } => self.on_repair_done(outcome, reset),
             UiEvent::LaunchChecked { items, stale } => {

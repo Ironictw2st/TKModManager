@@ -59,6 +59,8 @@ pub enum UiEvent {
     LaunchChecked { items: HashMap<String, WorkshopItem>, stale: Vec<String> },
     SteamDl(steam_ugc::Event),
     SteamDlDone(Result<(), String>),
+    /// Import profile: how many items Steam subscribed to, those it did not, and why it stopped.
+    Subscribed { count: usize, failed: Vec<(u64, String)>, error: Option<String> },
     /// "Repair download": a step or download progress, then how it ended. `reset` = stage 3.
     Repair(tkmm_core::repair::RepairEvent),
     RepairDone { outcome: tkmm_core::repair::RepairOutcome, reset: bool },

@@ -4,6 +4,14 @@ The section for a tagged version becomes that release's notes, shown in the app'
 
 ## [Unreleased]
 
+## [0.7.8] - 2026-12-31
+
+### Added
+- **Send a profile to a friend as a file.** Actions > Export profile saves the mod list at once.
+  Actions > Import profile adds it on the other PC with the same order and script extender
+  settings, subscribes to the Workshop mods that are missing, and downloads Three Kingdoms For
+  All's DLL when the list uses it. It asks once before doing any of that.
+
 ## [0.7.7] - 2026-12-31
 
 ### Fixed

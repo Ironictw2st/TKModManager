@@ -16,6 +16,7 @@ mod launch_panel;
 mod mod_list;
 mod se_settings;
 mod settings_ui;
+mod share;
 mod setup;
 mod single_instance;
 mod state;
