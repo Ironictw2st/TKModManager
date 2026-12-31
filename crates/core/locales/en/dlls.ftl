@@ -59,7 +59,7 @@ dlls-tkfa-about = All players take their campaign turn at the same time, for 2 t
 # $version = the DLL's version, $file = the pack's file name
 dlls-tkfa-status-on = v{ $version } starts with this profile ({ $file }).
 dlls-tkfa-status-off = Off for this profile. v{ $version } is installed ({ $file }).
-dlls-tkfa-status-none = Its pack is not installed. Subscribe to it on the Workshop, then download its DLL below.
+dlls-tkfa-status-none = Its pack is not installed, so it cannot start. Subscribe to it on the Workshop and wait for Steam to download it.
 dlls-tkfa-use = Use Three Kingdoms For All with this profile
 dlls-tkfa-use-tip = Switches its pack on and moves it to the top of the mod list. The pack starts the DLL at the main menu.
 dlls-tkfa-download = Download the DLL

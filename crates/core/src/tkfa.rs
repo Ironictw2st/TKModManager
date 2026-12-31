@@ -40,6 +40,11 @@ pub fn is_pack(file: &str) -> bool {
     variant(file).is_some()
 }
 
+/// An edition whose DLL this manager downloads and the game can start.
+fn starts_here(file: &str) -> bool {
+    variant(file).is_some_and(|v| VARIANTS[v].1 == SE_DLL)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TkfaProblem {
     /// The DLL is nowhere the mod looks: the lobby changes, but turns stay as they are.
@@ -106,7 +111,7 @@ pub fn downloaded() -> bool {
 
 /// The folder a launch of `profile` lists first, so the mod's script finds the downloaded DLL.
 pub fn launch_dir(profile: &Profile, scan: &[ModEntry]) -> Option<PathBuf> {
-    let uses = crate::ops::enabled_packs(profile, scan).iter().any(|m| variant(&m.file).is_some_and(|v| VARIANTS[v].1 == SE_DLL));
+    let uses = crate::ops::enabled_packs(profile, scan).iter().any(|m| starts_here(&m.file));
     (uses && downloaded()).then(install_dir)
 }
 
@@ -145,11 +150,13 @@ fn install(dir: &Path, want: &str, fetch: &dyn Fn(&Path) -> Result<(), String>) 
 }
 
 /// `dirs`: where else the mod's script finds its DLL: [`install_dir`], then the game's data folder.
-/// `coop_active`: Three Kingdoms Coop's DLL loads at the next start. None = not installed.
+/// `coop_active`: Three Kingdoms Coop's DLL loads at the next start. None = no edition that
+/// works here is installed, and the original is not switched on.
 pub fn detect(profile: &Profile, scan: &[ModEntry], dirs: &[PathBuf], coop_active: bool) -> Option<Tkfa> {
     let enabled = crate::ops::enabled_packs(profile, scan);
     let on: Vec<&ModEntry> = enabled.iter().copied().filter(|m| is_pack(&m.file)).collect();
-    let m = best(&on).or_else(|| best(&scan.iter().filter(|m| is_pack(&m.file)).collect::<Vec<_>>()))?;
+    // Nothing on: offer an edition that works here, never the original.
+    let m = best(&on).or_else(|| best(&scan.iter().filter(|m| starts_here(&m.file)).collect::<Vec<_>>()))?;
     let v = variant(&m.file)?;
     // The script's order: the manager's folder (listed first), the pack's folder, data/.
     let mut places: Vec<PathBuf> = dirs.iter().take(1).cloned().collect();
@@ -159,11 +166,10 @@ pub fn detect(profile: &Profile, scan: &[ModEntry], dirs: &[PathBuf], coop_activ
     let dll_present = dll.is_file();
     let mut problems = Vec::new();
     if !on.is_empty() {
-        if !dll_present {
-            problems.push(TkfaProblem::DllMissing);
-        }
         if VARIANTS[v].1 != SE_DLL {
             problems.push(TkfaProblem::OriginalEdition);
+        } else if !dll_present {
+            problems.push(TkfaProblem::DllMissing);
         }
         if on.len() > 1 {
             problems.push(TkfaProblem::SeveralEnabled);
@@ -247,6 +253,8 @@ mod tests {
         let problems = |p: &[(&str, bool)], coop| detect(&profile(p), &scan, &[], coop).unwrap().problems;
 
         assert_eq!(detect(&profile(&[]), &scan[..1], &[], false), None);
+        // Only the original is installed: the pack is what is missing, not a DLL.
+        assert_eq!(detect(&profile(&[(MERGED, true)]), &scan[..2], &[], false), None);
         let off = detect(&profile(&[(E190, true), (MERGED, false)]), &scan, &[], true).unwrap();
         assert!(!off.enabled && !off.dll_present && off.problems.is_empty() && off.file == MERGED);
 
@@ -257,7 +265,7 @@ mod tests {
         assert_eq!(problems(&[(SE, true), (E190, true)], false), vec![LobbyHidden]);
         assert_eq!(problems(&[(SE, true)], false), vec![]);
         assert_eq!(problems(&[(MERGED, true), (SE, true)], false), vec![SeveralEnabled]);
-        assert_eq!(problems(&[(ORIGINAL, true)], false), vec![DllMissing, OriginalEdition]);
+        assert_eq!(problems(&[(ORIGINAL, true)], false), vec![OriginalEdition]);
         assert_eq!(problems(&[(SE, true)], true), vec![WithCoop]);
         assert_eq!(problems(&[(SE, true), (crate::coop::PACK, true)], false), vec![WithCoop]);
     }

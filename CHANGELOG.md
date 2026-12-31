@@ -4,6 +4,12 @@ The section for a tagged version becomes that release's notes, shown in the app'
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-12-31
+
+### Fixed
+- **Three Kingdoms For All: say when its pack is not installed.** With only the original edition
+  installed, the DLLs tab said the DLL was missing even right after downloading it.
+
 ## [0.7.6] - 2026-12-31
 
 ### Added
